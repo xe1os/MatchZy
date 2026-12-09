@@ -60,6 +60,16 @@ public partial class MatchZy
         public bool WasTraded { get; set; } = false;
         public bool WasOpeningKill { get; set; } = false;
         public bool WasOpeningDeath { get; set; } = false;
+
+        // For the round_stats event only.
+        public int Headshots { get; set; } = 0;
+        public int Assists { get; set; } = 0;
+        public int TradeKills { get; set; } = 0;
+        public int Damage { get; set; } = 0; // health taken off enemies
+        // Who this was at round start: the player may have left by the time the round ends.
+        public Get5PlayerInfo? Info { get; set; }
+        public string LegacySteamId { get; set; } = "";
+        public string LegacyTeam { get; set; } = "";
     }
 
     public class AdvancedPlayerStats
@@ -81,11 +91,24 @@ public partial class MatchZy
         public int TeamKills { get; set; } = 0;
         public int Suicides { get; set; } = 0;
         public int KnifeKills { get; set; } = 0;
+        // Enemy kills per weapon, keyed by WeaponKillLogic.Key ("ak47", "awp", "knife", ...).
+        // Needs the setter: the round backup snapshot is read back with System.Text.Json, which
+        // leaves a get-only property empty.
+        public Dictionary<string, int> WeaponKills { get; set; } = new();
         public int FlashAssists { get; set; } = 0;
         public int FriendliesFlashed { get; set; } = 0;
         public int BombPlants { get; set; } = 0;
         public int BombDefuses { get; set; } = 0;
         public int Kills1 { get; set; } = 0; // rounds with exactly one kill (Get5 "1k")
+        public int RoundsSurvived { get; set; } = 0;
+        // Health taken off enemies with HE grenades and with fire (molotov / incendiary).
+        public int HeDamage { get; set; } = 0;
+        public int FireDamage { get; set; } = 0;
+        // Seconds enemies were blinded by this player's flashbangs.
+        public double EnemyBlindTime { get; set; } = 0;
+        // Grenades thrown per type ("flashbang", "smokegrenade", "hegrenade", "molotov",
+        // "incgrenade", "decoy"). Needs the setter, like WeaponKills.
+        public Dictionary<string, int> GrenadesThrown { get; set; } = new();
 
         // Clutch stats
         public int Clutch1v1Attempts { get; set; } = 0;
@@ -132,6 +155,7 @@ public partial class MatchZy
         clutchInProgress = false;
         clutchPlayer = null;
         clutchOpponents = 0;
+        ResetRoundStatsEventState();
 
         // Initialize round stats for all players
         foreach (var player in Utilities.GetPlayers())
@@ -143,7 +167,12 @@ public partial class MatchZy
                 continue;
             var steamId = AdvancedStatsKey(player);
 
-            playerRoundStats[steamId] = new PlayerRoundStats();
+            playerRoundStats[steamId] = new PlayerRoundStats
+            {
+                Info = Get5Player(player),
+                LegacySteamId = player.SteamID.ToString(),
+                LegacyTeam = GetTeamSide(player),
+            };
 
             // Ensure advanced stats entry exists
             if (!advancedStats.ContainsKey(steamId))
@@ -195,6 +224,10 @@ public partial class MatchZy
             {
                 stats.Kills1++;
             }
+            if (roundStats.Survived)
+            {
+                stats.RoundsSurvived++;
+            }
 
             // Opening stats
             if (roundStats.WasOpeningKill)
@@ -238,25 +271,79 @@ public partial class MatchZy
 
     private void OnAdvancedStatsPlayerBlind(CCSPlayerController? victim, CCSPlayerController? attacker, float duration)
     {
-        if (!isMatchLive || duration <= 0f)
+        if (!isMatchLive || duration <= 0f || IsGoingLiveRestartPending())
             return;
         if (victim == null || !victim.IsValid || attacker == null || !attacker.IsValid || !TracksAdvancedStats(attacker))
             return;
         if (attacker != victim && attacker.TeamNum == victim.TeamNum)
             AdvancedStatsFor(AdvancedStatsKey(attacker)).FriendliesFlashed++;
+        // Only a victim playing on a side: a spectator or coach is not an enemy.
+        else if (attacker.TeamNum != victim.TeamNum && victim.TeamNum is (2 or 3) && attacker.TeamNum is (2 or 3) && !IsMatchCoach(victim))
+            AdvancedStatsFor(AdvancedStatsKey(attacker)).EnemyBlindTime += duration;
+    }
+
+    // Health each player has left this round, to cap the damage player_hurt reports at what the
+    // hit really took (see StatsMathLogic.EffectiveDamage). Cleared at round start.
+    private readonly Dictionary<ulong, int> roundHealthLeft = new();
+
+    private void OnAdvancedStatsPlayerHurt(CCSPlayerController? victim, CCSPlayerController? attacker, string weapon, int damage, int healthAfter)
+    {
+        if (!isMatchLive || IsGoingLiveRestartPending())
+            return;
+        if (victim == null || !victim.IsValid || IsMatchCoach(victim))
+            return;
+
+        ulong victimKey = AdvancedStatsKey(victim);
+        int before = roundHealthLeft.TryGetValue(victimKey, out int left) ? left : 100;
+        roundHealthLeft[victimKey] = Math.Max(0, healthAfter);
+        int dealt = StatsMathLogic.EffectiveDamage(damage, before);
+        if (dealt <= 0)
+            return;
+
+        // Enemy damage only, like the engine's damage counter.
+        if (attacker == null || !attacker.IsValid || attacker == victim || attacker.TeamNum == victim.TeamNum)
+            return;
+        if (!TracksAdvancedStats(attacker))
+            return;
+
+        ulong attackerKey = AdvancedStatsKey(attacker);
+        if (playerRoundStats.TryGetValue(attackerKey, out var roundStats))
+            roundStats.Damage += dealt;
+
+        string key = WeaponKillLogic.Key(weapon) ?? "";
+        if (key == "hegrenade")
+            AdvancedStatsFor(attackerKey).HeDamage += dealt;
+        else if (key == "inferno")
+            AdvancedStatsFor(attackerKey).FireDamage += dealt;
+    }
+
+    private void OnAdvancedStatsGrenadeThrown(CCSPlayerController? player, string weapon)
+    {
+        if (!isMatchLive || IsGoingLiveRestartPending())
+            return;
+        if (player == null || !player.IsValid || IsMatchCoach(player) || !TracksAdvancedStats(player))
+            return;
+        if (WeaponKillLogic.Key(weapon) is not string key)
+            return;
+        var thrown = AdvancedStatsFor(AdvancedStatsKey(player)).GrenadesThrown;
+        thrown[key] = thrown.GetValueOrDefault(key) + 1;
     }
 
     // Set by OnAdvancedStatsPlayerDeath for the death it just processed; read by the player_kill
     // event handler, which is registered after it and runs for the same player_death.
     private bool lastDeathWasTradeKill = false;
 
-    public void OnAdvancedStatsPlayerDeath(CCSPlayerController? victim, CCSPlayerController? attacker, CCSPlayerController? assister, string weapon = "", bool assistedFlash = false)
+    public void OnAdvancedStatsPlayerDeath(CCSPlayerController? victim, CCSPlayerController? attacker, CCSPlayerController? assister, string weapon = "", bool assistedFlash = false, bool headshot = false)
     {
         lastDeathWasTradeKill = false;
         // A bot victim is NOT skipped even when bots are not stat players: its death still decides
         // the opening duel and can be a trade, and the human who killed it is owed the K in KAST.
         // Only the bot's own counters are gated on victimTracked below.
         if (!isMatchLive || victim == null || !victim.IsValid)
+            return;
+        // Warmup or side selection players are still alive in the second before the going-live
+        // restart, which wipes the scoreboard: a kill there is not a kill of the match.
+        if (IsGoingLiveRestartPending())
             return;
         // The coach's end-of-freezetime suicide would otherwise be the first death of every round
         // and take the opening duel away from the real players.
@@ -286,6 +373,13 @@ public partial class MatchZy
         else if (attackerTracked && (weapon.Contains("knife", StringComparison.OrdinalIgnoreCase) || weapon.Contains("bayonet", StringComparison.OrdinalIgnoreCase)))
         {
             AdvancedStatsFor(AdvancedStatsKey(attacker!)).KnifeKills++;
+        }
+
+        // Enemy kills only: a team kill or suicide is not a kill with the weapon.
+        if (!isSuicide && !isTeamKill && attackerTracked && WeaponKillLogic.Key(weapon) is string weaponKey)
+        {
+            var weaponKills = AdvancedStatsFor(AdvancedStatsKey(attacker!)).WeaponKills;
+            weaponKills[weaponKey] = weaponKills.GetValueOrDefault(weaponKey) + 1;
         }
 
         if (assistedFlash && !isTeamKill && assister != null && assister.IsValid && TracksAdvancedStats(assister) && assister.TeamNum != victim.TeamNum)
@@ -381,6 +475,8 @@ public partial class MatchZy
                     AdvancedStatsFor(killerSteamId).TradeKills++;
 
                 // Mark the traded player's round stats
+                if (playerRoundStats.TryGetValue(killerSteamId, out var traderRoundStats))
+                    traderRoundStats.TradeKills++;
                 if (playerRoundStats.TryGetValue(tradedDeath.VictimSteamId, out var tradedPlayerStats))
                 {
                     tradedPlayerStats.WasTraded = true;
@@ -398,6 +494,8 @@ public partial class MatchZy
             {
                 killerRoundStats.GotKill = true;
                 killerRoundStats.Kills++;
+                if (headshot)
+                    killerRoundStats.Headshots++;
             }
         }
 
@@ -409,6 +507,7 @@ public partial class MatchZy
             if (playerRoundStats.TryGetValue(AdvancedStatsKey(assister), out var assisterRoundStats))
             {
                 assisterRoundStats.GotAssist = true;
+                assisterRoundStats.Assists++;
             }
         }
 
@@ -513,7 +612,7 @@ public partial class MatchZy
                     break;
             }
 
-            //Log($"[AdvancedStats] Clutch started: {clutcher.PlayerName} 1v{opponents}");
+            SendClutchStartedEvent(clutcher, opponents);
         }
     }
 
@@ -525,10 +624,15 @@ public partial class MatchZy
         var clutcherPlayer = Utilities.GetPlayers().FirstOrDefault(p => p != null && p.IsValid && !p.IsHLTV && AdvancedStatsKey(p) == clutchPlayer.Value);
 
         if (clutcherPlayer == null)
+        {
+            // The clutcher left before the round ended: not a win, and no stat changes.
+            SendClutchEndedEvent(false);
             return;
+        }
 
         var clutcherTeam = (CsTeam)clutcherPlayer.TeamNum;
         bool clutchWon = clutcherTeam == winnerTeam;
+        SendClutchEndedEvent(clutchWon);
 
         if (clutchWon)
         {
@@ -606,6 +710,7 @@ public partial class MatchZy
             clutchInProgress = false;
             clutchPlayer = null;
             clutchOpponents = 0;
+            ResetRoundStatsEventState();
         }
         catch (Exception ex)
         {
@@ -624,6 +729,7 @@ public partial class MatchZy
         clutchInProgress = false;
         clutchPlayer = null;
         clutchOpponents = 0;
+        ResetRoundStatsEventState();
     }
 
     // ═══════════════════════════════════════════════════════════════════
@@ -725,22 +831,7 @@ public partial class MatchZy
         var steamId = ulong.Parse(player.SteamId);
         var advanced = GetAdvancedStats(steamId) ?? new AdvancedPlayerStats();
 
-        // Calculate derived stats
-        double kpr = rounds > 0 ? (double)stats.Kills / rounds : 0;
-        double dpr = rounds > 0 ? (double)stats.Deaths / rounds : 0;
-        double adr = rounds > 0 ? (double)stats.Damage / rounds : 0;
-        double hsPercent = stats.Kills > 0 ? (double)stats.HeadshotKills / stats.Kills * 100 : 0;
         double kastPercent = advanced.KastPercentage;
-
-        // HLTV 2.0 Rating calculation (simplified)
-        // Rating = 0.0073*KAST + 0.3591*KPR - 0.5329*DPR + 0.2372*Impact + 0.0032*ADR + 0.1587
-        // Impact is hard to calculate, so we use a simplified version
-        double impact = kpr * 0.5 + (stats.Kills5 * 0.5 + stats.Kills4 * 0.3 + stats.Kills3 * 0.2) / Math.Max(1, rounds);
-
-        double rating = 0.0073 * kastPercent + 0.3591 * kpr - 0.5329 * dpr + 0.2372 * impact + 0.0032 * adr + 0.1587;
-
-        // Clamp rating to reasonable range
-        rating = Math.Max(0.0, Math.Min(3.0, rating));
 
         return new MatchStatsPlayer
         {
@@ -751,11 +842,11 @@ public partial class MatchZy
             Deaths = stats.Deaths,
             Assists = stats.Assists,
             Damage = stats.Damage,
-            Adr = Math.Round(adr, 1),
+            Adr = StatsMathLogic.Adr(stats.Damage, rounds),
             Kast = Math.Round(kastPercent, 1),
-            Rating = Math.Round(rating, 2),
+            Rating = StatsMathLogic.Rating(stats.Kills, stats.Deaths, stats.Damage, kastPercent, stats.Kills3, stats.Kills4, stats.Kills5, rounds),
             HeadshotKills = stats.HeadshotKills,
-            HsPercent = Math.Round(hsPercent, 1),
+            HsPercent = StatsMathLogic.Percent(stats.HeadshotKills, stats.Kills),
             MultiKills = stats.Kills5 + stats.Kills4 + stats.Kills3,
             Kills5 = stats.Kills5,
             Kills4 = stats.Kills4,
@@ -767,6 +858,10 @@ public partial class MatchZy
             Clutch1v2 = $"{advanced.Clutch1v2Wins}/{advanced.Clutch1v2Attempts}",
             FlashAssists = stats.FlashAssists,
             UtilityDamage = stats.UtilityDamage,
+            // Same three fields as the player stats of the round_end / map_result events.
+            AwpKills = stats.AwpKills,
+            WeaponKills = stats.WeaponKills,
+            WeaponTypeKills = stats.WeaponTypeKills,
         };
     }
 }
@@ -884,4 +979,13 @@ public class MatchStatsPlayer
 
     [JsonPropertyName("utility_damage")]
     public int UtilityDamage { get; set; }
+
+    [JsonPropertyName("awp_kills")]
+    public int AwpKills { get; set; }
+
+    [JsonPropertyName("weapon_kills")]
+    public Dictionary<string, int> WeaponKills { get; set; } = new();
+
+    [JsonPropertyName("weapon_type_kills")]
+    public Dictionary<string, int> WeaponTypeKills { get; set; } = new();
 }

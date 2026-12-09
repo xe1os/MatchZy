@@ -17,6 +17,9 @@ jobs:
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v7
+        with:
+          # Full history and tags: the release notes compare cfg/config.cfg with the last release.
+          fetch-depth: 0
 
       - name: Install dependencies
         run: |
@@ -26,6 +29,10 @@ jobs:
 
       - name: Get MatchZy Version
         id: matchzy_version
+        env:
+          # Through the environment, not pasted into the script: a ref name is free text.
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
           VERSION=$(grep -oP 'ModuleVersion\s*=>\s*"\K[^"]*' Core/MatchZy.cs)
           if [ -z "$VERSION" ]; then
@@ -33,8 +40,8 @@ jobs:
             exit 1
           fi
           # A tag must match the version in the code, or the release and its zip would be mislabelled.
-          if [ "${{ github.ref_type }}" = "tag" ] && [ "${{ github.ref_name }}" != "$VERSION" ]; then
-            echo "Error: tag ${{ github.ref_name }} does not match ModuleVersion $VERSION in Core/MatchZy.cs"
+          if [ "$REF_TYPE" = "tag" ] && [ "$REF_NAME" != "$VERSION" ]; then
+            echo "Error: tag $REF_NAME does not match ModuleVersion $VERSION in Core/MatchZy.cs"
             exit 1
           fi
           echo "MATCHZY_VERSION=$VERSION" >> $GITHUB_ENV
@@ -67,6 +74,15 @@ jobs:
           # the gamedata dir). Provides the signatures MatchZy resolves by key - practice grenade
           # rethrow (.rt/.last/.back) and .breakrestore - so it works on stock CSS without editing
           # the core gamedata.json.
+          # The zip must carry the SQLite builds from native/, not the ones the NuGet package ships
+          # (older SQLite with a known advisory). The copy in MatchZy.csproj is conditional, so check it.
+          for pair in "native/linux-x64/libe_sqlite3.so:libe_sqlite3.so" "native/win-x64/e_sqlite3.dll:e_sqlite3.dll"; do
+            src="${pair%%:*}"; name="${pair##*:}"
+            if [ ! -f "package/addons/counterstrikesharp/plugins/MatchZy/$name" ] || ! cmp -s "$src" "package/addons/counterstrikesharp/plugins/MatchZy/$name"; then
+              echo "Error: $name in the package is not the build from $src"
+              exit 1
+            fi
+          done
           mkdir -p package/addons/counterstrikesharp/gamedata
           cp gamedata/matchzy.json package/addons/counterstrikesharp/gamedata/matchzy.json
           cd package && 7z a -tzip ../MatchZy-${{ env.MATCHZY_VERSION }}.zip . && cd ..
@@ -81,60 +97,18 @@ jobs:
           # GitHub). Empty when the section is missing; the release then only gets the links.
           VER="${{ env.MATCHZY_VERSION }}"
           CHANGELOG_URL="${{ github.server_url }}/${{ github.repository }}/blob/$VER/CHANGELOG.md"
-          python3 - "$VER" > whats-new-section.md <<'PY'
-          import re, sys
-          ver = sys.argv[1]
-          site = "https://matchzy.miksen.me/"
-          text = open("whats-new.md", encoding="utf-8").read()
-          m = re.search(r"^## " + re.escape(ver) + r" <small>.*?</small>\n(.*?)(?=^## |\Z)", text, re.S | re.M)
-          if not m:
-              sys.exit(0)
-
-          def gh(line):
-              line = re.sub(r"\+\+([^+\s][^\s]*?)\+\+", lambda k: k.group(1).replace("+", " + ").title(), line)
-              def link(k):
-                  path, anchor = k.group(1), k.group(2) or ""
-                  path = re.sub(r"(^|/)index\.md$", r"\1", path)
-                  path = re.sub(r"\.md$", "/", path)
-                  return "](" + site + path + anchor + ")"
-              return re.sub(r"\]\((?!https?:)([^)#]*?\.md)(#[^)]*)?\)", link, line)
-
-          alert, items = [], []
-          in_alert = False
-          for line in m.group(1).strip().splitlines():
-              if line.startswith('!!! warning "Action needed"'):
-                  alert += ["> [!WARNING]", "> **Action needed**"]
-                  in_alert = True
-              elif in_alert and line.startswith("    "):
-                  alert.append("> " + gh(line[4:]))
-              elif line.startswith("- **"):
-                  in_alert = False
-                  label = re.match(r"- \*\*(\w+):\*\*", line)
-                  items.append((label.group(1) if label else "", gh(line)))
-              else:
-                  in_alert = False
-
-          picks = [i for i in items if i[0] == "New"] or [i for i in items if i[0] == "Changed"] or items
-          picks = picks[:5]
-          rest = [i for i in items if i not in picks]
-          out = alert + ([""] if alert else [])
-          if picks:
-              out.append("**Highlights**")
-              out.append("")
-              out += [p[1] for p in picks]
-          if rest:
-              counts = {}
-              for label, _ in rest:
-                  counts[label.lower() or "other"] = counts.get(label.lower() or "other", 0) + 1
-              out.append("")
-              out.append("Plus " + str(len(rest)) + " more (" + ", ".join(f"{n} {k}" for k, n in counts.items()) + ").")
-          print("\n".join(out))
-          PY
+          python3 tools/whats-new-section.py "$VER" > whats-new-section.md
           {
-            echo "Download \`MatchZy-$VER.zip\` below and extract it into \`game/csgo/\`. Updating never touches your \`cfg/\` files."
+            echo "Download \`MatchZy-$VER.zip\` below and extract it into \`game/csgo/\`. The zip holds no \`cfg/\` files, so your own are not replaced."
             echo
             if [ -s whats-new-section.md ]; then
               cat whats-new-section.md
+              echo
+            fi
+            # Settings added to config.cfg and defaults changed since the last release.
+            python3 tools/config-notes.py "$VER" "${{ github.repository }}" > config-section.md || true
+            if [ -s config-section.md ]; then
+              cat config-section.md
               echo
             fi
             echo "**What's new:** https://matchzy.miksen.me/whats-new/ · **Full changelog:** [CHANGELOG.md]($CHANGELOG_URL)"
@@ -142,6 +116,7 @@ jobs:
 
       # Creates the release, or refreshes the zip when the release already exists.
       - name: Create GitHub Release
+        id: release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -152,4 +127,21 @@ jobs:
             gh release upload "$VER" "$ASSET" --clobber
           else
             gh release create "$VER" "$ASSET" --title "MatchZy $VER" --notes-file notes.md
+            echo "created=true" >> "$GITHUB_OUTPUT"
           fi
+
+      # One embed with the highlights and the download link, only for a new release (not when the
+      # zip of an existing one is refreshed). Skipped when the DISCORD_RELEASE_WEBHOOK secret is not
+      # set; a Discord outage never fails the release.
+      - name: Announce on Discord
+        if: steps.release.outputs.created == 'true'
+        continue-on-error: true
+        env:
+          DISCORD_RELEASE_WEBHOOK: ${{ secrets.DISCORD_RELEASE_WEBHOOK }}
+        run: |
+          if [ -z "$DISCORD_RELEASE_WEBHOOK" ]; then
+            echo "DISCORD_RELEASE_WEBHOOK is not set, no announcement."
+            exit 0
+          fi
+          python3 tools/discord-release.py "${{ env.MATCHZY_VERSION }}" "${{ github.repository }}" whats-new-section.md > discord.json
+          curl -sS --fail-with-body -H "Content-Type: application/json" -d @discord.json "$DISCORD_RELEASE_WEBHOOK"

@@ -38,6 +38,9 @@ namespace MatchZy
         // (A pool of exactly num_maps maps always skips the veto.)
         public bool SkipVeto { get; set; } = false;
 
+        // "match_title": shown in the spectator HUD (mp_teammatchstat_txt). Empty = none.
+        public string MatchTitle { get; set; } = "";
+
         [JsonPropertyName("match_id")]
         public long MatchId { get; set; }
 
@@ -46,6 +49,11 @@ namespace MatchZy
 
         [JsonPropertyName("players_per_team")]
         public int PlayersPerTeam { get; set; } = 5;
+
+        // False when the match config left players_per_team out. A team without a listed roster
+        // (.matchsetup, "players": "any") then readies up at the size of the teams on the server.
+        [JsonIgnore]
+        public bool PlayersPerTeamSet { get; set; } = false;
 
         [JsonPropertyName("min_players_to_ready")]
         public int MinPlayersToReady { get; set; } = 12;

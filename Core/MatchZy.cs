@@ -16,7 +16,7 @@ namespace MatchZy
     public partial class MatchZy : BasePlugin
     {
         public override string ModuleName => "MatchZy";
-        public override string ModuleVersion => "1.0.26";
+        public override string ModuleVersion => "1.0.32";
 
         // Shown next to the version in the load line and the version command, so a log or a
         // support question tells this fork (1.0.x) apart from the original MatchZy (0.x).
@@ -51,6 +51,10 @@ namespace MatchZy
         // mp_warmup_start). False when prac.cfg drives it (mp_warmup_end -> live 60 min round).
         private bool practiceUsesWarmup = false;
         private int explicitAutoStartModeGraceTick = -1;
+        // As in Get5: set when a map is played to its end, cleared on map start. While set, the next
+        // match changes the level even when it starts on the current map (on load, or after the
+        // veto), so it never starts on a map the engine restarted in place after a match (CSTV
+        // client kicked, players coming back into their old controllers and sides).
         public bool mapReloadRequired = false;
 
         // Carries a just-loaded match across the changelevel it triggers. When a match config's
@@ -161,7 +165,7 @@ namespace MatchZy
 
         // Game Config
         public bool isKnifeRequired = true;
-        public int minimumReadyRequired = 10;
+        public int minimumReadyRequired = 2;
         public bool isWhitelistRequired = false;
         public bool isSaveNadesAsGlobalEnabled = false;
         public bool isPlayOutEnabled = false;
@@ -191,6 +195,77 @@ namespace MatchZy
 
         // User command - action map
         public Dictionary<string, Action<CCSPlayerController?, CommandInfo?>>? commandActions;
+
+        // Chat-dispatch words that reach a practice handler which stays silent outside practice
+        // mode. The bare forms that sit in commandActions never get this far.
+        private static readonly HashSet<string> PracticeOnlyArgCommands = new(StringComparer.Ordinal)
+        {
+            ".savenade", ".sn", ".delnade", ".dn", ".deletenade", ".delnades", ".delsmoke", ".deletesmoke",
+            ".dellineup", ".deletelineup", ".importnade", ".listnades", ".lin", ".loadnade", ".ln",
+            ".libadd", ".libremove", ".liblist", ".sharenades", ".savebotpos", ".sbp", ".loadbotpos", ".lbp",
+            ".delbotpos", ".dbp", ".savepos", ".loadpos", ".delpos", ".spawn", ".sp", ".ctspawn", ".cts",
+            ".tspawn", ".ts", ".back", ".delay", ".throwindex", ".throwidx",
+        };
+
+        // Chat-dispatch words that are neither a commandActions key nor a css_ console command.
+        // A word handled in EventPlayerChat but missing here would get a "did you mean" reply for
+        // a neighbouring command, so new dot-only argument commands go in this list
+        // (ChatCommandCoverageTests reads this file and fails the build's tests when one is missing).
+        private static readonly string[] DotOnlyArgCommands = { ".cts", ".ts", ".libadd", ".libremove", ".liblist", ".sharenades", ".delnades", ".report", ".map" };
+
+        private HashSet<string>? _knownDotCommands;
+
+        // Every dot command MatchZy answers to: commandActions keys, the css_ console commands
+        // (each has a dot twin) and the dot-only argument words. Built on first use, after Load
+        // has filled the first two.
+        private HashSet<string> KnownDotCommands()
+        {
+            if (_knownDotCommands != null)
+                return _knownDotCommands;
+            var known = new HashSet<string>(StringComparer.Ordinal);
+            if (commandActions != null)
+            {
+                foreach (string key in commandActions.Keys)
+                {
+                    int space = key.IndexOf(' ');
+                    known.Add((space > 0 ? key.Substring(0, space) : key).ToLowerInvariant());
+                }
+            }
+            foreach (string css in _ownConsoleCommands)
+            {
+                if (css.StartsWith("css_", StringComparison.OrdinalIgnoreCase) && css.Length > 4)
+                    known.Add("." + css.Substring(4).ToLowerInvariant());
+            }
+            foreach (string word in DotOnlyArgCommands)
+                known.Add(word);
+            foreach (string word in PracticeOnlyArgCommands)
+                known.Add(word);
+            _knownDotCommands = known;
+            return known;
+        }
+
+        // ".redy" -> "Did you mean .ready?". Only for a dot word MatchZy does not know that is a
+        // near miss of exactly one it does (CommandSuggestLogic), so another plugin's commands and
+        // ordinary chat starting with a dot stay unanswered.
+        private void SuggestChatCommand(CCSPlayerController player, string cmdWord)
+        {
+            try
+            {
+                if (!commandSuggestions.Value || cmdWord.Length < 5 || cmdWord[0] != '.')
+                    return;
+                var known = KnownDotCommands();
+                if (known.Contains(cmdWord))
+                    return;
+                string? suggestion = CommandSuggestLogic.Closest(cmdWord, known);
+                if (suggestion == null || !IsPlayerValid(player))
+                    return;
+                PrintToPlayerChat(player, Localizer.ForPlayer(player, "matchzy.cmd.didyoumean", cmdWord, suggestion));
+            }
+            catch (Exception e)
+            {
+                Log($"[SuggestChatCommand] {e.Message}");
+            }
+        }
 
         // SQLite/MySQL Database
         private Database database = new();
@@ -340,7 +415,12 @@ namespace MatchZy
             void ExecConfigOnce()
             {
                 if (pendingConfigExec != null && Interlocked.Exchange(ref configExecDone, 1) == 0)
+                {
+                    // config.cfg sets every convar at load: commands in it that answer on the
+                    // console (matchzy_minimum_ready_required) stay quiet for this window.
+                    configExecQuietUntil = DateTime.UtcNow.AddSeconds(3);
                     Server.ExecuteCommand(pendingConfigExec);
+                }
             }
             WarmRoundStartPaths(() => { if (hotReload) Server.NextFrame(ExecConfigOnce); });
             // Wrap startup config/ConVar/AutoStart init in try/catch. A throw anywhere
@@ -547,6 +627,13 @@ namespace MatchZy
                 { ".showspawns", OnShowSpawnsCommand },
                 { ".hidespawns", OnHideSpawnsCommand },
                 { ".spawns", OnToggleSpawnsCommand },
+                { ".draw", OnFinderDrawCommand },
+                { ".find", OnFinderFindCommand },
+                { ".findgo", OnFinderGoCommand },
+                { ".results", OnFinderResultsCommand },
+                { ".n", OnFinderNextCommand },
+                { ".next", OnFinderNextCommand },
+                { ".prev", OnFinderPrevCommand },
                 { ".tactics", OnPracCommand },
                 { ".training", OnPracCommand },
                 { ".dryrun", OnDryRunCommand },
@@ -570,7 +657,17 @@ namespace MatchZy
                 { ".nadepreview", OnTrajCommand },
                 { ".nadecam", OnTrajCommand },
                 { ".follownade", OnFollowNadeCommand },
+                { ".train", OnTrainCommand },
+                { ".skip", OnTrainSkipCommand },
+                { ".savelast", OnSaveLastCommand },
+                { ".save", OnSaveLastCommand },
+                { ".sl", OnSaveLastCommand },
+                { ".throwsync", OnThrowSyncCommand },
+                { ".nadespeed", OnNadeSpeedCommand },
+                { ".nextnade", OnNextNadeCommand },
+                { ".prevnade", OnPrevNadeCommand },
                 { ".cam", OnTrajCommand },
+                { ".preview", OnTrajCommand },
                 { ".warmup", OnWarmupCommand },
                 { ".crouchbot", OnCrouchBotCommand },
                 { ".tcrouchbot", OnTCrouchBotCommand },
@@ -671,6 +768,7 @@ namespace MatchZy
                 { ".lm", OnLandMarkerCommand },
                 { ".mynades", OnMyNadesCommand },
                 { ".shownades", HandleShowNadesCommand },
+                { ".sharenades", (p, _) => HandleShareNadesCommand(p, "") },
                 { ".hidenades", HandleHideNadesCommand },
                 { ".nadetoggle", HandleNadeToggleCommand },
                 { ".arc", OnArcCommand },
@@ -750,6 +848,7 @@ namespace MatchZy
             // string has no server xref), so no print hook can suppress it. The hook only spammed
             // the DynoHook "could not allocate trampoline" error for zero benefit.
             RegisterListener<Listeners.OnTick>(RenderReadyPanel);
+            RegisterReadyUseKey();
             RegisterListener<Listeners.OnTick>(TechPauseHudAntiFlashTick);
             RegisterSpectatorCoachListeners();
             RegisterCoachCommPatch();
@@ -937,7 +1036,11 @@ namespace MatchZy
                     // Where the player is going, not where they were (player_team fires before the
                     // controller's team number is updated).
                     CsTeam joinedTeam = (CsTeam)@event.Team;
-                    CsTeam playerTeam = GetPlayerTeam(player);
+                    bool isJoin = @event.Oldteam <= (int)CsTeam.Spectator;
+                    // A join during halftime goes to the side the team is still on (the engine swaps
+                    // at the next round start); the swap's own T<->CT moves are checked against the
+                    // new sides.
+                    CsTeam playerTeam = isJoin ? GetPlayerTeamInEngine(player) : GetPlayerTeam(player);
                     if (playerTeam == CsTeam.None && !IsMatchCoach(player))
                         playerTeam = CsTeam.Spectator;
                     // A full side (players_per_team) takes no more players; extra roster players
@@ -945,7 +1048,6 @@ namespace MatchZy
                     // Only for a real join (from the menu or Spectator). A T<->CT move is a side swap
                     // (halftime, knife .switch) where the engine moves players one by one, so the
                     // target side still looks full and half the teams would be sent to Spectator.
-                    bool isJoin = @event.Oldteam <= (int)CsTeam.Spectator;
                     if (isJoin && playerTeam is CsTeam.Terrorist or CsTeam.CounterTerrorist && !IsMatchCoach(player) && IsSideFull(playerTeam, player))
                     {
                         PrintToPlayerChat(player, Localizer.ForPlayer(player, "matchzy.cmd.teamfullspectator", matchConfig.PlayersPerTeam));
@@ -989,7 +1091,10 @@ namespace MatchZy
                     // Polls until the team has applied, then respawns (recreating the pawn when the
                     // handle is empty); stops once alive or when the ready phase ends.
                     CsTeam team = (CsTeam)@event.Team;
-                    RespawnWhenTeamApplied(player, team, RespawnRetryAttempts,
+                    // Three times the usual wait (6 s): while the warmup round is loading (the
+                    // restarts StartWarmup queues) a respawn does not take, and the player should
+                    // be in as soon as it does instead of waiting for the next respawn wave.
+                    RespawnWhenTeamApplied(player, team, RespawnRetryAttempts * 3,
                         keepGoing: () => readyAvailable && !matchStarted && (_fakeWarmupActive || warmupInstantRespawn.Value)
                             && !matchzyTeam1.coach.Contains(player) && !matchzyTeam2.coach.Contains(player));
 
@@ -1033,7 +1138,9 @@ namespace MatchZy
                     {
                         if (int.TryParse(info.ArgByIndex(1), out int joiningTeam))
                         {
-                            int playerTeam = (int)GetPlayerTeam(player);
+                            // Halftime: the side the team is on now, where its players and its free
+                            // slot are. The next half's side is still full of the other team.
+                            int playerTeam = (int)GetPlayerTeamInEngine(player);
 
                             // Allow spectators to join freely (team 1 = spectator in CS2)
                             if (joiningTeam == 1)
@@ -1057,6 +1164,25 @@ namespace MatchZy
                                 return HookResult.Stop;
                             }
                         }
+                    }
+                    // Ready phase: a T <-> CT change from the team menu. The engine's own change
+                    // leaves the player dead and observing, where the respawn call does nothing, so
+                    // they sat out until the next round reset (about 7 seconds in the ready phase's
+                    // round) instead of spawning right away as in a warmup. Do the change the way
+                    // practice .t / .ct does (suicide, next frame SwitchTeam, respawn), which keeps
+                    // the controller on its player pawn. Joins from Spectator or the team menu, a
+                    // full side and coaches stay with the engine.
+                    if (player != null && player.IsValid && !player.IsBot && !player.IsHLTV
+                        && readyAvailable && !matchStarted && !isPractice && !isVeto
+                        && (_fakeWarmupActive || warmupInstantRespawn.Value)
+                        && int.TryParse(info.ArgByIndex(1), out int wantedTeam)
+                        && (wantedTeam == (int)CsTeam.Terrorist || wantedTeam == (int)CsTeam.CounterTerrorist)
+                        && (player.TeamNum == (byte)CsTeam.Terrorist || player.TeamNum == (byte)CsTeam.CounterTerrorist)
+                        && player.TeamNum != wantedTeam
+                        && !IsMatchCoach(player) && !IsSideFull((CsTeam)wantedTeam, player))
+                    {
+                        SideSwitchCommand(player, (CsTeam)wantedTeam);
+                        return HookResult.Stop;
                     }
                     return HookResult.Continue;
                 }
@@ -1134,6 +1260,7 @@ namespace MatchZy
 
             RegisterListener<Listeners.OnMapStart>(mapName =>
             {
+                ForgetPracticeTeamSize();
                 // The cached cs_gamerules proxy belongs to the previous map's entity system.
                 InvalidateGameRulesCache();
                 ClearCoachSpawnCache();
@@ -1141,6 +1268,9 @@ namespace MatchZy
                 // Set by FinishVeto when it queued a changelevel; the new map is here.
                 mapChangePending = false;
                 mapEnding = false;
+                // A fresh map: new CSTV client, no controllers left over from a finished match.
+                mapReloadRequired = false;
+                teamSidesAheadOfEngine = false;
                 // .mute (all chat off) lasts one map.
                 ResetAllChatVote();
                 // Server.CurrentTime restarts near 0 on a new map: a settle window from the old map
@@ -1286,7 +1416,7 @@ namespace MatchZy
                     var attacker = @event.Attacker;
                     var assister = @event.Assister;
 
-                    OnAdvancedStatsPlayerDeath(victim, attacker, assister, @event.Weapon ?? "", @event.Assistedflash);
+                    OnAdvancedStatsPlayerDeath(victim, attacker, assister, @event.Weapon ?? "", @event.Assistedflash, @event.Headshot);
 
                     return HookResult.Continue;
                 }
@@ -1309,6 +1439,31 @@ namespace MatchZy
                 OnAdvancedStatsPlayerBlind(@event.Userid, @event.Attacker, @event.BlindDuration);
                 return HookResult.Continue;
             });
+            // Advanced stats: damage per round, HE and fire damage, grenades thrown.
+            RegisterEventHandler<EventPlayerHurt>((@event, info) =>
+            {
+                try
+                {
+                    OnAdvancedStatsPlayerHurt(@event.Userid, @event.Attacker, @event.Weapon ?? "", @event.DmgHealth, @event.Health);
+                }
+                catch (Exception e)
+                {
+                    Log($"[EventPlayerHurt FATAL] {e.Message}");
+                }
+                return HookResult.Continue;
+            });
+            RegisterEventHandler<EventGrenadeThrown>((@event, info) =>
+            {
+                try
+                {
+                    OnAdvancedStatsGrenadeThrown(@event.Userid, @event.Weapon ?? "");
+                }
+                catch (Exception e)
+                {
+                    Log($"[EventGrenadeThrown FATAL] {e.Message}");
+                }
+                return HookResult.Continue;
+            });
 
             // ── Live scorebot: player_death event ──
             // Gated on isMatchLive (not matchStarted, which also covers the knife round and the
@@ -1316,7 +1471,8 @@ namespace MatchZy
             RegisterEventHandler<EventPlayerDeath>(
                 (@event, info) =>
                 {
-                    if (!isMatchLive)
+                    // Not the second before the going-live restart: it wipes what happens there.
+                    if (!isMatchLive || IsGoingLiveRestartPending())
                         return HookResult.Continue;
                     if (string.IsNullOrEmpty(matchConfig.RemoteLogURL))
                         return HookResult.Continue;
@@ -1512,6 +1668,10 @@ namespace MatchZy
 
                     int ctAlive = 0,
                         tAlive = 0;
+                    int ctPlayers = 0,
+                        tPlayers = 0,
+                        ctEquipment = 0,
+                        tEquipment = 0;
                     var players = new List<LivePlayerInfo>();
                     var get5Players = new List<Get5FreezetimePlayer>();
 
@@ -1545,6 +1705,18 @@ namespace MatchZy
                                 tAlive++;
                         }
 
+                        int equipmentValue = alive ? pawn.CurrentEquipmentValue : 0;
+                        if (side == "CT")
+                        {
+                            ctPlayers++;
+                            ctEquipment += equipmentValue;
+                        }
+                        else
+                        {
+                            tPlayers++;
+                            tEquipment += equipmentValue;
+                        }
+
                         if (UseGet5Events)
                         {
                             int userId = p.UserId ?? 0;
@@ -1560,6 +1732,7 @@ namespace MatchZy
                                 HasHelmet = csItemServices?.HasHelmet == true,
                                 HasDefuser = csItemServices?.HasDefuser == true,
                                 Money = p.InGameMoneyServices?.Account ?? 0,
+                                EquipmentValue = equipmentValue,
                             });
                             continue;
                         }
@@ -1578,9 +1751,16 @@ namespace MatchZy
                                 HasHelmet = csItemServices?.HasHelmet == true,
                                 HasDefuser = csItemServices?.HasDefuser == true,
                                 Money = p.InGameMoneyServices?.Account ?? 0,
+                                EquipmentValue = equipmentValue,
                             }
                         );
                     }
+
+                    bool pistolRound = StatsMathLogic.IsPistolRound(GetRoundNumer(), ConVar.Find("mp_maxrounds")?.GetPrimitiveValue<int>() ?? 0);
+                    roundCtEquipmentValue = ctEquipment;
+                    roundTEquipmentValue = tEquipment;
+                    roundCtBuyType = StatsMathLogic.BuyType(ctEquipment, ctPlayers, pistolRound);
+                    roundTBuyType = StatsMathLogic.BuyType(tEquipment, tPlayers, pistolRound);
 
                     if (UseGet5Events)
                     {
@@ -1592,6 +1772,10 @@ namespace MatchZy
                             CtAlive = ctAlive,
                             TAlive = tAlive,
                             Players = get5Players,
+                            CtEquipmentValue = ctEquipment,
+                            TEquipmentValue = tEquipment,
+                            CtBuyType = roundCtBuyType,
+                            TBuyType = roundTBuyType,
                         });
                         return HookResult.Continue;
                     }
@@ -1604,6 +1788,10 @@ namespace MatchZy
                         CtAlive = ctAlive,
                         TAlive = tAlive,
                         Players = players,
+                        CtEquipmentValue = ctEquipment,
+                        TEquipmentValue = tEquipment,
+                        CtBuyType = roundCtBuyType,
+                        TBuyType = roundTBuyType,
                     };
 
                     PublishEvent(freezeEndEvent);
@@ -1647,6 +1835,7 @@ namespace MatchZy
             );
 
             RegisterLiveUtilityEvents();
+            RegisterStatsLiveEvents();
             RegisterPlayerSayListeners();
             StartForfeitMonitor();
             StartEmptyShutdownMonitor();
@@ -1655,7 +1844,8 @@ namespace MatchZy
             RegisterEventHandler<EventPlayerHurt>(
                 (@event, info) =>
                 {
-                    if (!isMatchLive)
+                    // Not the second before the going-live restart: it wipes what happens there.
+                    if (!isMatchLive || IsGoingLiveRestartPending())
                         return HookResult.Continue;
                     if (string.IsNullOrEmpty(matchConfig.RemoteLogURL))
                         return HookResult.Continue;
@@ -1804,6 +1994,14 @@ namespace MatchZy
                     // required"; that is kept as an explicit non-empty argument check.
                     string cmdWord = messageCommand.ToLowerInvariant();
 
+                    // The handlers of these return without a word outside practice mode, so a
+                    // player typing .delnade in warmup saw nothing happen. Say why instead.
+                    if (!isPractice && PracticeOnlyArgCommands.Contains(cmdWord))
+                    {
+                        RequirePractice(player);
+                        return HookResult.Continue;
+                    }
+
                     // Practice extras (.botshoot, .startround, .placebot, .slp, ...): bare and argument forms.
                     if (HandlePracticeExtraChatCommand(player, cmdWord, messageCommandArg))
                         return HookResult.Continue;
@@ -1901,7 +2099,8 @@ namespace MatchZy
                         HandleDeleteNadeCommand(player, messageCommandArg);
                     }
 
-                    if (cmdWord == ".deletenade")
+                    // Players look for "smoke" or "lineup", not "nade": same delete under those words.
+                    if (cmdWord is ".deletenade" or ".delnades" or ".delsmoke" or ".deletesmoke" or ".dellineup" or ".deletelineup")
                     {
                         HandleDeleteNadeCommand(player, messageCommandArg);
                     }
@@ -1921,6 +2120,11 @@ namespace MatchZy
                         HandleLibAddCommand(player, messageCommandArg);
                     }
 
+                    if (cmdWord == ".sharenades")
+                    {
+                        HandleShareNadesCommand(player, messageCommandArg);
+                    }
+
                     if (cmdWord == ".libremove")
                     {
                         HandleLibRemoveCommand(player, messageCommandArg);
@@ -1929,6 +2133,16 @@ namespace MatchZy
                     if (cmdWord == ".liblist")
                     {
                         HandleLibListCommand(player, messageCommandArg);
+                    }
+
+                    if ((cmdWord is ".find" or ".findgo" or ".results" or ".draw" or ".throwsync" or ".nadespeed" or ".nextnade" or ".prevnade" or ".savelast" or ".save" or ".sl" or ".train") && messageCommandArg != "")
+                    {
+                        HandleFinderChatCommand(player, cmdWord, messageCommandArg);
+                    }
+
+                    if (cmdWord == ".help" && messageCommandArg != "")
+                    {
+                        SendAvailableCommandsMessage(player, full: true);
                     }
 
                     if (cmdWord == ".loadnade" || cmdWord == ".ln")
@@ -2054,6 +2268,8 @@ namespace MatchZy
                     {
                         HandleThrowIndexCommand(player, messageCommandArg);
                     }
+
+                    SuggestChatCommand(player, cmdWord);
 
                     return HookResult.Continue;
                 }

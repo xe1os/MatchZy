@@ -116,6 +116,7 @@ namespace MatchZy
                 // command.ReplyToCommand($"[LoadMatchDataCommand] Invalid URL: {url}. Please provide a valid URL to load the match!");
                 ReplyToUserCommand(player, Localizer.ForPlayer(player, "matchzy.mm.invalidurl", RedactUrl(url)));
                 Log($"[LoadMatchDataCommand] Invalid URL: {RedactUrl(url)}. Please provide a valid URL to load the match!");
+                RecordMatchLoad(false, "Invalid URL.");
                 return;
             }
 
@@ -200,6 +201,7 @@ namespace MatchZy
                                 ReplyToUserCommand(player, Localizer.ForPlayer(player, "matchzy.mm.httprequestfailed", statusCode));
                             });
                             Log($"[LoadMatchFromURL] HTTP request failed with status code: {statusCode}");
+                            RecordMatchLoad(false, $"The match config URL answered HTTP {code} ({statusCode}).");
                             return;
                         }
                         catch (Exception ex) when (attempt < maxAttempts && (ex is HttpRequestException || ex is TaskCanceledException))
@@ -210,6 +212,7 @@ namespace MatchZy
                         catch (Exception ex)
                         {
                             Log($"[LoadMatchFromURL - FATAL] Async fetch error after {attempt} attempt(s): {ex.Message}");
+                            RecordMatchLoad(false, $"The match config could not be downloaded: {ex.Message}");
                             return;
                         }
                     }
@@ -230,18 +233,45 @@ namespace MatchZy
             // Any exception (invalid JSON, e.g. an HTML error page served with status 200, or an
             // unexpected value) used to escape to the caller half-applied and without a reset.
             // Report it as a failed load instead; every caller then resets the match.
+            // The last log line of a refused load is its reason (every refusal logs one): kept for
+            // get5_status "last_match_load", so a panel learns why its config was not loaded.
+            matchLoadLogTail = null;
+            matchLoadLogCapture = true;
             try
             {
                 bool loaded = LoadMatchFromJSONCore(jsonData, skipMapChange);
+                matchLoadLogCapture = false;
                 if (loaded)
                     SaveActiveMatch(jsonData);
+                RecordMatchLoad(loaded, loaded ? "" : matchLoadLogTail ?? "The match config was refused.");
                 return loaded;
             }
             catch (Exception e)
             {
+                matchLoadLogCapture = false;
                 Log($"[LoadMatchFromJSON] The match config could not be loaded: {e.Message}");
+                RecordMatchLoad(false, $"The match config could not be loaded: {e.Message}");
                 return false;
             }
+            finally
+            {
+                matchLoadLogCapture = false;
+            }
+        }
+
+        private bool matchLoadLogCapture;
+        private string? matchLoadLogTail;
+
+        // Outcome of the latest match load (matchzy_loadmatch, matchzy_loadmatch_url, recovery).
+        // Immutable and swapped whole: the URL fetch records its failures from a thread-pool task.
+        private sealed record MatchLoadResult(bool Ok, string Error, DateTime At);
+        private volatile MatchLoadResult? lastMatchLoad;
+
+        private void RecordMatchLoad(bool ok, string error)
+        {
+            // Log lines carry a "[Source] " prefix; a panel only needs the text.
+            error = System.Text.RegularExpressions.Regex.Replace(error, @"^\[[^\]]*\]\s*", "");
+            lastMatchLoad = new MatchLoadResult(ok, error, DateTime.UtcNow);
         }
 
         private bool LoadMatchFromJSONCore(string jsonData, bool skipMapChange)
@@ -275,6 +305,7 @@ namespace MatchZy
                 playerReadyStatus[key] = false;
             foreach (var team in teamReadyOverride.Keys.ToList())
                 teamReadyOverride[team] = false;
+            shortStartedSides.Clear();
             _readyStatusDirty = true;
             if (isPaused)
                 UnpauseMatch();
@@ -324,6 +355,8 @@ namespace MatchZy
             matchzyTeam2.teamPlayers = team2["players"] == null || team2["players"]!.Type == JTokenType.Null ? null : team2["players"];
             matchzyTeam1.teamCoaches = CoachRosterFrom(team1);
             matchzyTeam2.teamCoaches = CoachRosterFrom(team2);
+            matchzyTeam1.teamCaptain = ulong.TryParse(team1["captain"]?.ToString(), out ulong team1Captain) ? team1Captain : 0;
+            matchzyTeam2.teamCaptain = ulong.TryParse(team2["captain"]?.ToString(), out ulong team2Captain) ? team2Captain : 0;
 
             // Players-vs-bots keys (Match/BotTeam.cs). Set on every load: the Team objects outlive
             // a match, so a flag left over from the previous one would carry into this one.
@@ -333,6 +366,16 @@ namespace MatchZy
             matchzyTeam2.botDifficulty = BotDifficultyFrom(team2);
             matchzyTeam1.openRoster = !matchzyTeam1.botTeam && IsOpenRosterToken(team1["players"]);
             matchzyTeam2.openRoster = !matchzyTeam2.botTeam && IsOpenRosterToken(team2["players"]);
+            // One team without any listed player against a bot team or a team with a roster: nobody
+            // could be on that team (GetPlayerTeam had no team for them), so its players were left
+            // out of the match or kicked. Treat it like "players": "any". Two empty rosters stay
+            // as they are: that is the free-for-all match of .matchsetup.
+            bool team1Empty = !matchzyTeam1.botTeam && !matchzyTeam1.openRoster && RosterSize(matchzyTeam1.teamPlayers) == 0;
+            bool team2Empty = !matchzyTeam2.botTeam && !matchzyTeam2.openRoster && RosterSize(matchzyTeam2.teamPlayers) == 0;
+            if (team1Empty && !team2Empty && !matchzyTeam2.openRoster)
+                matchzyTeam1.openRoster = true;
+            else if (team2Empty && !team1Empty && !matchzyTeam1.openRoster)
+                matchzyTeam2.openRoster = true;
             // The "any" marker is not a roster; the bot team has none.
             if (matchzyTeam1.openRoster || matchzyTeam1.botTeam)
                 matchzyTeam1.teamPlayers = null;
@@ -360,6 +403,7 @@ namespace MatchZy
                 // both teams (10), and as a per-team minimum it made .forceready impossible for a
                 // short-handed team (4v5).
                 MinPlayersToReady = 1,
+                MatchTitle = (jsonDataObject["match_title"]?.Type == JTokenType.String ? jsonDataObject["match_title"]!.ToString() : "").Trim(),
             };
             // The remote log settings come from config.cfg / the console, not the match JSON. Start
             // from the server's own settings (not the previous match's, which a "cvars" block may
@@ -403,6 +447,8 @@ namespace MatchZy
                     GenerateDefaultVetoSetup();
                 }
             }
+
+            ApplySeriesScoreFromConfig(team1, team2);
 
             GetCvarValues(jsonDataObject);
 
@@ -449,7 +495,8 @@ namespace MatchZy
                 }
 
                 string currentMapName = Server.MapName;
-                string mapName = matchConfig.Maplist[0].ToString();
+                // CurrentMapNumber is not 0 when the config resumes a series ("series_score").
+                string mapName = matchConfig.Maplist[matchConfig.CurrentMapNumber].ToString();
 
                 if (!skipMapChange && (IsMapReloadRequiredForGameMode() || mapReloadRequired || !IsSameMap(mapName, currentMapName)))
                 {
@@ -706,6 +753,31 @@ namespace MatchZy
             Task.Run(async () => await database.SetMatchCancelledAsync(matchId, mapNumber, 0, 0, 0, 0));
         }
 
+        // A match without any roster (.matchsetup) only knew its teams as "whoever is on that side
+        // now". After map 1 of a series the players stand on swapped sides while team1 is CT again,
+        // and a side picked in a veto moved the team names but not the players, so the series
+        // score and the sides went to the wrong group. Once everyone is ready (before the veto or
+        // the knife), the players on each side become that team's roster, and the match behaves
+        // like one loaded with listed players. Not with an empty side (an admin starting alone):
+        // a one-sided roster would shut the other team out.
+        private void LockOpenMatchTeams()
+        {
+            if (!isMatchSetup || IsTeamWhitelistConfigured())
+                return;
+            int ct = 0, t = 0;
+            foreach (var p in playerData.Values)
+            {
+                if (p == null || !p.IsValid || p.IsBot)
+                    continue;
+                if (p.TeamNum == (int)CsTeam.CounterTerrorist) ct++;
+                else if (p.TeamNum == (int)CsTeam.Terrorist) t++;
+            }
+            if (ct == 0 || t == 0)
+                return;
+            if (LockTeamsManually())
+                Log($"[LockOpenMatchTeams] Rosters taken from the sides: {matchzyTeam1.teamName} {RosterSize(matchzyTeam1.teamPlayers)}, {matchzyTeam2.teamName} {RosterSize(matchzyTeam2.teamPlayers)}.");
+        }
+
         public bool LockTeamsManually()
         {
             try
@@ -756,7 +828,10 @@ namespace MatchZy
 
                 matchData["matchid"] = liveMatchId;
                 matchData["num_maps"] = matchConfig.NumMaps;
-                matchData["players_per_team"] = matchConfig.PlayersPerTeam;
+                // Only when the match config set it: a reload then takes the team size from the
+                // rosters or the players on the server again, as the first load did.
+                if (matchConfig.PlayersPerTeamSet)
+                    matchData["players_per_team"] = matchConfig.PlayersPerTeam;
                 // Only when the match config set it, so a reload keeps the unset fallbacks.
                 if (matchConfig.MinPlayersToReadySet)
                     matchData["min_players_to_ready"] = matchConfig.MinPlayersToReady;
@@ -875,6 +950,56 @@ namespace MatchZy
             SetTeamNames();
         }
 
+        // Team "series_score" (Get5): the maps each team has already won, for a panel that loads a
+        // series again in the middle (server crash, moved to another server). The series then
+        // goes on with the next map of the list at that score. Only with a fixed map list: after a
+        // veto the config's maplist is the pool again, so the maps played are not known, and the
+        // series starts over (the round backups, matchzy_loadbackup, are the way back then).
+        private void ApplySeriesScoreFromConfig(JToken team1, JToken team2)
+        {
+            static int Score(JToken team) =>
+                team["series_score"] is JToken token && (token.Type == JTokenType.Integer || token.Type == JTokenType.String)
+                && int.TryParse(token.ToString(), out int score) ? score : 0;
+
+            int score1 = Score(team1);
+            int score2 = Score(team2);
+            if (score1 == 0 && score2 == 0)
+                return;
+
+            int played = score1 + score2;
+            int mapsToWin = (matchConfig.NumMaps / 2) + 1;
+            if (score1 < 0 || score2 < 0 || played >= matchConfig.NumMaps
+                || (matchConfig.SeriesCanClinch && (score1 >= mapsToWin || score2 >= mapsToWin)))
+            {
+                Log($"[LOADMATCH] series_score {score1}-{score2} leaves no map to play in a series of {matchConfig.NumMaps}: ignored, the series starts at 0-0.");
+                return;
+            }
+            if (!matchConfig.SkipVeto)
+            {
+                Log($"[LOADMATCH] series_score {score1}-{score2} ignored: the match has a veto, so the maps already played are not known. The series starts at 0-0; restore a round backup (matchzy_loadbackup) to continue it.");
+                return;
+            }
+
+            matchzyTeam1.seriesScore = score1;
+            matchzyTeam2.seriesScore = score2;
+            matchConfig.CurrentMapNumber = played;
+            Log($"[LOADMATCH] series_score {score1}-{score2}: the series continues with map {played + 1} of {matchConfig.NumMaps}.");
+        }
+
+        // The match title of a loaded match, set next to the names. Get5's {MAPNUMBER} and {MAXMAPS}
+        // are filled in.
+        private void ApplyMatchTitle()
+        {
+            if (!isMatchSetup)
+                return;
+            string title = (matchConfig.MatchTitle ?? "")
+                .Replace("{MAPNUMBER}", (matchConfig.CurrentMapNumber + 1).ToString())
+                .Replace("{MAXMAPS}", matchConfig.NumMaps.ToString());
+            if (title.Length > 64)
+                title = title[..64];
+            Server.ExecuteCommand($"mp_teammatchstat_txt {TeamNameArg(title)}");
+        }
+
         public void SetTeamNames()
         {
             string ctName = reverseTeamSides["CT"].teamName;
@@ -896,10 +1021,12 @@ namespace MatchZy
             if (isConvarMappingSwapped)
             {
                 Server.ExecuteCommand($"mp_teamname_1 {TeamNameArg(tName)}; mp_teamname_2 {TeamNameArg(ctName)}");
+                ApplyMatchTitle();
             }
             else
             {
                 Server.ExecuteCommand($"mp_teamname_1 {TeamNameArg(ctName)}; mp_teamname_2 {TeamNameArg(tName)}");
+                ApplyMatchTitle();
             }
 
             // Also set directly on CCSTeam entities for reliability.
@@ -1011,6 +1138,7 @@ namespace MatchZy
                 matchConfig.MapSides = jsonDataObject["map_sides"]!.ToObject<List<string>>()!;
             }
 
+            matchConfig.PlayersPerTeamSet = jsonDataObject["players_per_team"] != null;
             if (jsonDataObject["players_per_team"] != null)
             {
                 matchConfig.PlayersPerTeam = jsonDataObject["players_per_team"]!.Value<int>();
@@ -1494,8 +1622,8 @@ namespace MatchZy
                 return;
             }
 
-            // For last map (series end), change after exactly 15 seconds
-            float mapChangeDelay = 15.0f;
+            // Last map of the series: the change follows the end-of-match countdown.
+            float mapChangeDelay = MatchEndMapChangeDelay(restartDelay);
 
             // Guard against empty map rotation
             if (mapRotationList.Count == 0)

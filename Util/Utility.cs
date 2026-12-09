@@ -83,6 +83,24 @@ namespace MatchZy
             }
         }
 
+        // Utilities.GetPlayerFromSteamId builds a SteamID from the number, and upstream
+        // CounterStrikeSharp throws ArgumentOutOfRangeException for one that is not a real account
+        // (0: no strategy owner yet, the roles of a strategy loaded from disk, a bot). Every
+        // caller means "nobody" in that case.
+        private static CCSPlayerController? PlayerFromSteamId(ulong steamId)
+        {
+            if (steamId == 0)
+                return null;
+            try
+            {
+                return Utilities.GetPlayerFromSteamId(steamId);
+            }
+            catch (ArgumentOutOfRangeException)
+            {
+                return null;
+            }
+        }
+
         private void ReplyToUserCommand(CCSPlayerController? player, string message, bool console = false)
         {
             if (player == null)
@@ -711,7 +729,12 @@ namespace MatchZy
             catch (Exception e) { Log($"[TrackReadyEvents] {e.Message}"); }
             // Dryrun (.dryrun) is a practice-style mode with no ready gate - don't show the ready hint.
             if (!readyAvailable || matchStarted || isDryRun)
+            {
+                // A short start countdown cut off by .start, .prac or .dryrun must not carry its
+                // (by then past) deadline into the next ready phase.
+                shortStartAt = null;
                 return;
+            }
             try
             {
                 ComputeReadyData();
@@ -724,6 +747,7 @@ namespace MatchZy
                 }
                 SyncUnreadyChatReminder();
                 HandleJoinStartCountdown();
+                HandleShortStartCountdown();
 
                 if (readyHintStyle.Value == 0)
                 {
@@ -766,7 +790,7 @@ namespace MatchZy
             string line1 = _rpCtNeed > 0
                 ? ReadySidesPlain(player)
                 : Localizer.ForPlayer(player, "matchzy.hint.waitingforplayers", _rpReady, _rpRequired);
-            string line2 = Localizer.ForPlayer(player, "matchzy.hint.usereadycommand");
+            string line2 = Localizer.ForPlayer(player, readyUseKey.Value ? "matchzy.hint.usereadykey" : "matchzy.hint.usereadycommand");
             if (ShortHandedHintSide(player.TeamNum) is (int shortPresent, int shortRequired))
                 line2 += "\n" + ShortHandedLine(player, player.TeamNum, shortPresent, shortRequired);
             return _rpWaiting.Length > 0
@@ -911,6 +935,18 @@ namespace MatchZy
                 ComputeReadyData();
                 _readyTickCounter++;
 
+                // The fake warmup's rules must hold for the whole ready phase. "exec warmup.cfg"
+                // runs a frame later than the command that queues it, so the cfg's own
+                // mp_ignore_round_win_conditions 0 / mp_respawn_on_death 0 landed AFTER the rules
+                // were put back (ExecWarmupModeCfg) and stayed: a death ended the round (restart
+                // after mp_round_restart_delay) and the dead waited for it. An override cfg or an
+                // admin can do the same. Check twice a second and put them back.
+                if (_fakeWarmupActive && _readyTickCounter % 32 == 0
+                    && !(ConVar.Find("mp_ignore_round_win_conditions")?.GetPrimitiveValue<bool>() ?? true))
+                {
+                    Server.ExecuteCommand(FakeWarmupCommands);
+                }
+
                 // Ready-phase HUD sync (per tick):
                 //  - Hide the native "WARMUP" banner: m_bWarmupPeriod=false hides the client HUD
                 //    netvar while the plugin ready gate still holds players.
@@ -995,6 +1031,10 @@ namespace MatchZy
                     foreach (var p in Utilities.GetPlayers())
                     {
                         if (p == null || !p.IsValid || p.IsBot || p.IsHLTV)
+                            continue;
+                        // Still loading in: the controller can carry a team before it has a pawn
+                        // to respawn.
+                        if (p.Connected != PlayerConnectedState.Connected)
                             continue;
                         if (p.TeamNum != (byte)CsTeam.Terrorist && p.TeamNum != (byte)CsTeam.CounterTerrorist)
                             continue;
@@ -1145,7 +1185,7 @@ namespace MatchZy
                             if (isReadyNow)
                                 sb.Append($"<br><font class='fontSize-m' color='#37ff8b'>&#10004; {PanelSafe(Localizer.ForPlayer(target, "matchzy.ready.youready"))}</font>");
                             else if (notReadyVisible)
-                                sb.Append($"<br><font class='fontSize-m' color='#ff3b3b'>&#10008; {PanelSafe(Localizer.ForPlayer(target, "matchzy.ready.notready"))}</font>");
+                                sb.Append($"<br><font class='fontSize-m' color='#ff3b3b'>&#10008; {PanelSafe(Localizer.ForPlayer(target, readyUseKey.Value ? "matchzy.ready.notreadyuse" : "matchzy.ready.notready"))}</font>");
                             else
                                 sb.Append("<br><font class='fontSize-m' color='#ff3b3b'>&#160;</font>"); // blink off-frame: keep height
                         }
@@ -1310,7 +1350,7 @@ namespace MatchZy
             else
             {
                 KickAllBotsProtectCSTV();
-                Server.ExecuteCommand("mp_autokick 0;mp_autoteambalance 0;mp_buy_anywhere 0;mp_buytime 15;mp_death_drop_gun 0;mp_free_armor 1;mp_defuser_allocation 0;mp_drop_knife_enable 0;mp_ignore_round_win_conditions 0;mp_limitteams 0;mp_radar_showall 0;mp_respawn_on_death_ct 0;mp_respawn_on_death_t 0;mp_randomspawn 0;mp_teammates_are_enemies 0;mp_solid_teammates 0;mp_spectators_max 20;mp_maxmoney 16000;mp_startmoney 16000;mp_timelimit 0;sv_alltalk 0;sv_auto_full_alltalk_during_warmup_half_end 0;sv_deadtalk 1;sv_full_alltalk 0;sv_grenade_trajectory 0;sv_hibernate_when_empty 0;sv_hide_roundtime_until_seconds 1;mp_weapons_allow_typecount -1;ammo_grenade_limit_flashbang 2;mp_respawn_immunitytime 0;sv_infinite_ammo 0;sv_showimpacts 0;sv_voiceenable 1;sm_cvar sv_mute_players_with_social_penalties 0;sv_mute_players_with_social_penalties 0;tv_relayvoice 0;sv_cheats 0;mp_ct_default_melee weapon_knife;mp_ct_default_secondary weapon_hkp2000;mp_ct_default_primary \"\";mp_t_default_melee weapon_knife;mp_t_default_secondary weapon_glock;mp_t_default_primary \"\";mp_maxrounds 24;mp_warmuptime 9999;cash_team_bonus_shorthanded 0;mp_restartgame 1;mp_warmup_online_enabled 1;mp_warmup_start;mp_warmup_pausetimer 1" + WarmupInstantRespawnCommands());
+                Server.ExecuteCommand("mp_autokick 0;mp_autoteambalance 0;mp_buy_anywhere 0;mp_buytime 15;mp_death_drop_gun 0;mp_free_armor 1;mp_defuser_allocation 0;mp_drop_knife_enable 0;mp_ignore_round_win_conditions 0;mp_limitteams 0;mp_radar_showall 0;mp_respawn_on_death_ct 0;mp_respawn_on_death_t 0;mp_randomspawn 0;mp_teammates_are_enemies 0;mp_solid_teammates 0;mp_spectators_max 20;mp_maxmoney 16000;mp_startmoney 16000;mp_timelimit 0;sv_alltalk 0;sv_auto_full_alltalk_during_warmup_half_end 0;sv_deadtalk 1;sv_full_alltalk 0;sv_grenade_trajectory 0;sv_hibernate_when_empty 0;sv_hide_roundtime_until_seconds 1;mp_weapons_allow_typecount -1;ammo_grenade_limit_flashbang 2;mp_respawn_immunitytime 0;sv_showimpacts 0;sv_voiceenable 1;sm_cvar sv_mute_players_with_social_penalties 0;sv_mute_players_with_social_penalties 0;tv_relayvoice 0;sv_cheats 0;mp_ct_default_melee weapon_knife;mp_ct_default_secondary weapon_hkp2000;mp_ct_default_primary \"\";mp_t_default_melee weapon_knife;mp_t_default_secondary weapon_glock;mp_t_default_primary \"\";mp_maxrounds 24;mp_warmuptime 9999;cash_team_bonus_shorthanded 0;mp_restartgame 1;mp_warmup_online_enabled 1;mp_warmup_start;mp_warmup_pausetimer 1" + WarmupInstantRespawnCommands());
                 if (_fakeWarmupActive)
                     Server.ExecuteCommand(FakeWarmupCommands);
             }
@@ -1561,6 +1601,7 @@ namespace MatchZy
 
             // Reset advanced stats for new match
             ResetAdvancedStats();
+            liveFlagsSetTime = Server.CurrentTime;
             ResetSideScores();
 
             // Start auto-pause monitoring for competitive matches
@@ -1583,6 +1624,7 @@ namespace MatchZy
 
             // Reset advanced stats for new match
             ResetAdvancedStats();
+            liveFlagsSetTime = Server.CurrentTime;
             ResetSideScores();
 
             // Start auto-pause monitoring for scrims
@@ -1606,6 +1648,7 @@ namespace MatchZy
 
             // Reset advanced stats for new match
             ResetAdvancedStats();
+            liveFlagsSetTime = Server.CurrentTime;
             ResetSideScores();
 
             // Start auto-pause monitoring for hill mode
@@ -1944,7 +1987,9 @@ namespace MatchZy
         {
             try
             {
+                bool seriesAlreadyEnded = seriesEnded;
                 seriesEnded = false;
+                teamSidesAheadOfEngine = false;
                 owedSeriesStart = null;
                 owedSeriesStartTarget = null;
                 // Set when the veto's first map needs a changelevel and cleared on map start. If that
@@ -1987,6 +2032,22 @@ namespace MatchZy
                         Team1Score = t1score,
                         Team2Score = t2score,
                     };
+
+                    // Get5 ends a cancelled series with series_end and no winner, and a Get5 panel
+                    // (G5API) closes the match and frees the server on that event only: it does not
+                    // know match_cancelled, so a match stopped on the server stayed open there.
+                    // Sent first, so a receiver of both sees the end before the reason.
+                    if (UseGet5Events && !seriesAlreadyEnded)
+                    {
+                        PublishEvent(new MatchZySeriesResultEvent
+                        {
+                            MatchId = liveMatchId,
+                            Winner = BuildWinnerFor(null),
+                            Team1SeriesScore = matchzyTeam1.seriesScore,
+                            Team2SeriesScore = matchzyTeam2.seriesScore,
+                            TimeUntilRestore = 0,
+                        });
+                    }
 
                     // Target taken now: matchConfig is reset (to the server's remote log settings) below.
                     PublishEvent(cancelledEvent);
@@ -2126,6 +2187,9 @@ namespace MatchZy
 
                 matchzyTeam1.seriesScore = 0;
                 matchzyTeam2.seriesScore = 0;
+                // The match title belongs to the match that just ended.
+                if (!string.IsNullOrEmpty(matchConfig.MatchTitle))
+                    Server.ExecuteCommand("mp_teammatchstat_txt \"\"");
 
                 if (autoTeamNamesEnabled.Value)
                 {
@@ -2201,7 +2265,9 @@ namespace MatchZy
                     // GetPlayerTeam returns None for everyone, and matchModeOnly used to drop every
                     // player still on the server after a series end out of playerData (a game
                     // started there then recorded no player stats at all).
-                    if (isMatchSetup)
+                    // A match without any roster (.matchsetup: both teams have an empty player
+                    // list) has nobody to leave out: every player is tracked, like in a pug.
+                    if (isMatchSetup && IsTeamWhitelistConfigured())
                     {
                         CsTeam team = GetPlayerTeam(player);
                         if (team == CsTeam.None)
@@ -2441,6 +2507,8 @@ namespace MatchZy
             });
         }
 
+        private DateTime configExecQuietUntil = DateTime.MinValue;
+
         private void HandleReadyRequiredCommand(CCSPlayerController? player, string commandArg)
         {
             if (!IsPlayerAdmin(player, "css_readyrequired", "@css/config"))
@@ -2455,7 +2523,9 @@ namespace MatchZy
                 {
                     minimumReadyRequired = readyRequired;
                     string minimumReadyRequiredFormatted = (player == null) ? $"{EffectiveMinimumReadyRequired()}" : $"{ChatColors.Green}{EffectiveMinimumReadyRequired()}{ChatColors.Default}";
-                    ReplyToUserCommand(player, Localizer.ForPlayer(player, "matchzy.utility.minreadyplayers", minimumReadyRequiredFormatted));
+                    // Not when config.cfg sets it at load: that printed a line on every start.
+                    if (player != null || DateTime.UtcNow >= configExecQuietUntil)
+                        ReplyToUserCommand(player, Localizer.ForPlayer(player, "matchzy.utility.minreadyplayers", minimumReadyRequiredFormatted));
                     CheckLiveRequired();
                 }
                 else
@@ -2511,8 +2581,15 @@ namespace MatchZy
             }
             else if (countOfReadyPlayers >= EffectiveMinimumReadyRequired())
             {
-                liveRequired = true;
+                // At least one ready player on each side: with the default of 2, two players on
+                // the same team used to start a match for the whole server.
+                liveRequired = GetTeamPlayerCount((int)CsTeam.CounterTerrorist, false).Item2 > 0
+                    && GetTeamPlayerCount((int)CsTeam.Terrorist, false).Item2 > 0;
             }
+
+            // The short start countdown (ReadyShortStart.cs) ran out with everyone still ready.
+            if (!isMatchSetup && shortStartNow && gatePlayers > 0 && countOfReadyPlayers >= gatePlayers)
+                liveRequired = true;
 
             if (liveRequired)
             {
@@ -2549,6 +2626,8 @@ namespace MatchZy
             if (matchStartInProgress || matchStarted)
                 return;
             matchStartInProgress = true;
+            shortStartAt = null;
+            LockOpenMatchTeams();
 
             isPractice = false;
             isDryRun = false;
@@ -2932,18 +3011,32 @@ namespace MatchZy
                 return;
             Server.NextFrame(() =>
             {
-                if (!player.IsValid)
-                    return;
-                if (TeamClanTagsActive)
+                // Guarded: an exception here escapes into the NextFrame task, where nobody
+                // observes it, and comes back later from the finalizer thread as an
+                // AggregateException (seen live: NullReferenceException in this lambda).
+                try
                 {
-                    if (ApplyTeamClanTag(player))
+                    if (!player.IsValid)
+                        return;
+                    if (TeamClanTagsActive)
+                    {
+                        if (ApplyTeamClanTag(player))
+                            PokeClanNameRefresh();
+                        return;
+                    }
+                    // m_szClan reads as null for a player who never had a clan tag set:
+                    // player.Clan.Length threw for them.
+                    string clan = player.Clan ?? "";
+                    if (clan.Length > 0 && !IsMatchCoach(player)
+                        && (clan == matchzyTeam1?.teamTag || clan == matchzyTeam2?.teamTag))
+                    {
+                        ApplyClanTag(player, "");
                         PokeClanNameRefresh();
+                    }
                 }
-                else if (!IsMatchCoach(player) && player.Clan.Length > 0
-                    && (player.Clan == matchzyTeam1.teamTag || player.Clan == matchzyTeam2.teamTag))
+                catch (Exception e)
                 {
-                    ApplyClanTag(player, "");
-                    PokeClanNameRefresh();
+                    Log($"[RefreshTeamClanTag FATAL] {e.GetType().Name}: {e.Message}");
                 }
             });
         }
@@ -2987,6 +3080,8 @@ namespace MatchZy
 
             // Get player stats for the map_result event
             (Dictionary<ulong, Dictionary<string, object>> playerStatsDictionary, List<StatsPlayer> playerStatsListTeam1, List<StatsPlayer> playerStatsListTeam2) = GetPlayerStatsDict();
+
+            LogKillCountDifferences();
 
             // Get demo filename (StopDemoRecording above picked the file that was actually recorded)
             string? demoFilename = !string.IsNullOrEmpty(lastStoppedDemoFile) ? Path.GetFileName(lastStoppedDemoFile) : null;
@@ -3094,10 +3189,8 @@ namespace MatchZy
                 Server.ExecuteCommand("mp_match_end_restart 0");
             }
 
-            // For multi-map series, change map after 15 seconds, or earlier when a match config or
-            // override cfg lowered mp_match_restart_delay: the engine's own map change at the end of
-            // the intermission must never beat ours (it picks the next mapgroup map, not the series map).
-            float mapChangeDelay = Math.Clamp(restartDelay - 3, 3, 15);
+            // For multi-map series the change follows the end-of-match countdown (see MatchEndMapChangeDelay).
+            float mapChangeDelay = MatchEndMapChangeDelay(restartDelay);
             matchEndMapChangeTimer = AddTimer(
                 mapChangeDelay,
                 () =>
@@ -3120,6 +3213,18 @@ namespace MatchZy
                     isPractice = false;
                     isDryRun = false;
                     matchEndMapChangeTimer = null;
+                    // The changelevel is queued: the next map's match starts there. Players still
+                    // carry "ready" from the finished map, so a .forceready, .start or a team join
+                    // during a slow change (workshop download) could start the match on the map that
+                    // is about to unload, and the change then cancelled it as "map_changed". Same
+                    // guard the veto's map change uses; OnMapStart clears it. Only when the change
+                    // can actually run, or the ready phase would be stuck on this map.
+                    if (IsSafeMapName(nextMap) && BuildMapChangeCommand(nextMap) != null)
+                    {
+                        mapChangePending = true;
+                        foreach (var key in playerReadyStatus.Keys.ToList())
+                            playerReadyStatus[key] = false;
+                    }
                     //StartWarmup();
                     SetMapSides();
                 }
@@ -3128,6 +3233,17 @@ namespace MatchZy
 
         // See MatchConfigLogic.IsSafeMapName (Logic/, unit tested).
         public static bool IsSafeMapName(string? mapName) => MatchConfigLogic.IsSafeMapName(mapName);
+
+        /// <summary>
+        /// Seconds from the end of a map until the plugin changes the level. It follows the game's
+        /// own end-of-match countdown (mp_match_restart_delay) and fires just before it runs out, so
+        /// the scoreboard is shown for its full length. The scoreboard countdown starts about three
+        /// seconds after the last round ends, so restartDelay - 4 is about 0:01 on the clock. It must
+        /// stay ahead of the engine's own map change at the end of the countdown: that one picks the
+        /// next mapgroup map by name, not the series or rotation map. The demo is already stopped at
+        /// the end of the map (StopDemoRecording), so a later change gives GOTV more time, not less.
+        /// </summary>
+        private static float MatchEndMapChangeDelay(int restartDelay) => Math.Max(3, restartDelay - 4);
 
         private void ChangeMap(string mapName, float delay)
         {
@@ -3208,6 +3324,62 @@ namespace MatchZy
             }
         }
 
+        // Set when HandlePostRoundEndEvent swaps teamSides at the end of a half, cleared when the
+        // next round starts. The engine swaps the teams, and their scores with them, only at that
+        // round start: in between teamSides names the side each team is about to play.
+        private bool teamSidesAheadOfEngine = false;
+
+        /// <summary>
+        /// True during halftime (regulation or overtime) while teamSides already holds the next
+        /// half's sides and the engine still has the teams, and their scores, on the old ones
+        /// (gamerules m_bSwitchingTeamsAtRoundReset). Readers of the engine's team entities by
+        /// teamSides have to look at the other side while this is true.
+        /// </summary>
+        private bool IsHalfSwapPendingInEngine()
+        {
+            // The flag alone: it lives from the swap at round end to the next round start. The
+            // gamerules m_bSwitchingTeamsAtRoundReset check that used to sit here is not set when
+            // the map ends on a round that swaps sides, which left the final scores swapped.
+            return teamSidesAheadOfEngine;
+        }
+
+        /// <summary>
+        /// GetPlayerTeam as the engine has the teams right now: during halftime the side the
+        /// player's team is still on, not the one it plays next. For a player joining a side in
+        /// that window (team menu, reconnect): the engine's swap at the next round start then takes
+        /// them along with their team. Not for the T/CT moves of that swap itself.
+        /// </summary>
+        private CsTeam GetPlayerTeamInEngine(CCSPlayerController player)
+        {
+            CsTeam team = GetPlayerTeam(player);
+            if (!IsHalfSwapPendingInEngine())
+                return team;
+            return team == CsTeam.Terrorist ? CsTeam.CounterTerrorist
+                : team == CsTeam.CounterTerrorist ? CsTeam.Terrorist
+                : team;
+        }
+
+        // Server time at which the live flags were last set (see IsGoingLiveRestartPending).
+        private float liveFlagsSetTime = -1f;
+
+        /// <summary>
+        /// True from the moment a match is flagged live until the restart of its mode cfg
+        /// (mp_restartgame) has landed. Players are still alive from the warmup or the side selection
+        /// in that second and can kill each other, and the restart then wipes the engine's
+        /// scoreboard: a kill counted here was in the events and the advanced stats but missing
+        /// from the kills the database takes from the scoreboard.
+        /// </summary>
+        private bool IsGoingLiveRestartPending()
+        {
+            if (!isMatchLive)
+                return false;
+            if (IsRestartQueued())
+                return true;
+            // The cfg and its restart are executed from the command buffer a moment after the flags.
+            float now = Server.CurrentTime;
+            return liveFlagsSetTime >= 0f && now >= liveFlagsSetTime && now - liveFlagsSetTime < 0.5f;
+        }
+
         private (int t1score, int t2score) GetTeamsScore()
         {
             int t1score = 0;
@@ -3220,6 +3392,10 @@ namespace MatchZy
 
             string team1Side = teamSides[matchzyTeam1]; // "CT" or "TERRORIST"
             string team2Side = teamSides[matchzyTeam2];
+            // Halftime: the scores are still on the sides of the half that just ended. Reading by
+            // the new sides gave each team the other's score (get5_status, a force end, a forfeit).
+            if (IsHalfSwapPendingInEngine())
+                (team1Side, team2Side) = (team2Side, team1Side);
 
             // Map sides to cached entities
             if (_cachedCtTeam != null && _cachedCtTeam.IsValid && _cachedTTeam != null && _cachedTTeam.IsValid)
@@ -3403,6 +3579,9 @@ namespace MatchZy
 
                     // Queued now, on the game thread, so it is sent in order with the other events.
                     PublishEvent(roundEndEvent);
+                    // The round a backup load ends was not played.
+                    if (!isRoundRestoring)
+                        SendRoundStatsEvent(roundEndEvent.RoundNumber, @event.Reason, winner);
                     // Nothing collected (GetPlayerStatsDict already said why): skip the empty write.
                     if (playerStatsDictionary.Count > 0)
                     {
@@ -3442,6 +3621,7 @@ namespace MatchZy
                     if (swapRequired && !isRoundRestoring)
                     {
                         SwapSidesInTeamData(false);
+                        teamSidesAheadOfEngine = true;
                     }
                     if (!isRoundRestoring)
                     {
@@ -3893,12 +4073,12 @@ namespace MatchZy
                 if (gameMode == 2)
                 {
                     Server.ExecuteCommand("ammo_grenade_limit_default 1;ammo_grenade_limit_flashbang 2;ammo_grenade_limit_total 4;mp_weapons_allow_typecount 5;sv_hide_roundtime_until_seconds 0;bot_quota 0;cash_player_bomb_defused 300;cash_player_bomb_planted 300;cash_player_damage_hostage -30;cash_player_interact_with_hostage 300;cash_player_killed_enemy_default 300;cash_player_killed_enemy_factor 1;cash_player_killed_hostage -1000;cash_player_killed_teammate -300;cash_player_rescued_hostage 1000;cash_team_bonus_shorthanded 1000;cash_team_elimination_bomb_map 2750;cash_team_elimination_hostage_map_ct 2500;cash_team_elimination_hostage_map_t 2500;cash_team_hostage_alive 0;cash_team_hostage_interaction 600;cash_team_loser_bonus 2000;cash_team_loser_bonus_consecutive_rounds 300;cash_team_planted_bomb_but_defused 600;cash_team_rescued_hostage 600;cash_team_terrorist_win_bomb 3000;cash_team_win_by_defusing_bomb 3000;cash_team_win_by_hostage_rescue 2900;cash_team_win_by_time_running_out_bomb 2750;cash_team_win_by_time_running_out_hostage 2750;ff_damage_reduction_bullets 0.33;ff_damage_reduction_grenade 0.85;ff_damage_reduction_grenade_self 1;ff_damage_reduction_other 0.4;mp_afterroundmoney 16000;mp_autokick 0;mp_autoteambalance 0;mp_backup_restore_load_autopause 0;mp_backup_round_auto 1;mp_buy_anywhere 0;mp_buy_during_immunity 0;mp_buytime 20;mp_c4timer 40;mp_ct_default_melee weapon_knife;mp_ct_default_primary \"\";mp_ct_default_secondary weapon_hkp2000;mp_death_drop_defuser 1;mp_death_drop_grenade 2;mp_death_drop_gun 1;mp_defuser_allocation 0;mp_drop_knife_enable 0;mp_display_kill_assists 1;mp_endmatch_votenextmap 0;mp_forcecamera 1;mp_free_armor 0;mp_freezetime 10;mp_friendlyfire 1;mp_give_player_c4 1;mp_halftime 1;mp_halftime_duration 15;mp_halftime_pausetimer 0;mp_ignore_round_win_conditions 0;mp_limitteams 0;mp_match_can_clinch 0;mp_match_end_restart 0;mp_maxmoney 8000;");
-                    Server.ExecuteCommand("mp_maxrounds 16;mp_overtime_enable 0;mp_overtime_halftime_pausetimer 0;mp_overtime_maxrounds 4;mp_overtime_startmoney 8000;mp_playercashawards 1;mp_randomspawn 0;mp_respawn_immunitytime 0;mp_respawn_on_death_ct 0;mp_respawn_on_death_t 0;mp_round_restart_delay 7;mp_roundtime 1.5;mp_roundtime_defuse 1.5;mp_roundtime_hostage 1.5;mp_solid_teammates 1;mp_starting_losses 1;mp_startmoney 16000;mp_t_default_melee weapon_knife;mp_t_default_primary \"\";mp_t_default_secondary weapon_glock;mp_teamcashawards 1;mp_timelimit 0;mp_weapons_allow_map_placed 1;mp_weapons_allow_zeus 1;mp_win_panel_display_time 3;spec_freeze_deathanim_time 0;spec_freeze_time 2;spec_freeze_time_lock 2;spec_replay_enable 0;sv_allow_votes 0;sv_auto_full_alltalk_during_warmup_half_end 0;sv_deadtalk 1;sv_hibernate_postgame_delay 300;sv_ignoregrenaderadio 0;sv_infinite_ammo 0;sv_talk_enemy_dead 0;sv_talk_enemy_living 0;sv_voiceenable 1;tv_relayvoice 0");
+                    Server.ExecuteCommand("mp_maxrounds 16;mp_overtime_enable 0;mp_overtime_halftime_pausetimer 0;mp_overtime_maxrounds 4;mp_overtime_startmoney 8000;mp_playercashawards 1;mp_randomspawn 0;mp_respawn_immunitytime 0;mp_respawn_on_death_ct 0;mp_respawn_on_death_t 0;mp_round_restart_delay 7;mp_roundtime 1.5;mp_roundtime_defuse 1.5;mp_roundtime_hostage 1.5;mp_solid_teammates 1;mp_starting_losses 1;mp_startmoney 16000;mp_t_default_melee weapon_knife;mp_t_default_primary \"\";mp_t_default_secondary weapon_glock;mp_teamcashawards 1;mp_timelimit 0;mp_weapons_allow_map_placed 1;mp_weapons_allow_zeus 1;mp_win_panel_display_time 3;spec_freeze_deathanim_time 0;spec_freeze_time 2;spec_freeze_time_lock 2;spec_replay_enable 0;sv_allow_votes 0;sv_auto_full_alltalk_during_warmup_half_end 0;sv_deadtalk 1;sv_hibernate_postgame_delay 300;sv_ignoregrenaderadio 0;sv_talk_enemy_dead 0;sv_talk_enemy_living 0;sv_voiceenable 1;tv_relayvoice 0");
                 }
                 else
                 {
                     Server.ExecuteCommand("ammo_grenade_limit_default 1;ammo_grenade_limit_flashbang 2;ammo_grenade_limit_total 4;mp_weapons_allow_typecount 5;sv_hide_roundtime_until_seconds 0;bot_quota 0;cash_player_bomb_defused 300;cash_player_bomb_planted 300;cash_player_damage_hostage -30;cash_player_interact_with_hostage 300;cash_player_killed_enemy_default 300;cash_player_killed_enemy_factor 1;cash_player_killed_hostage -1000;cash_player_killed_teammate -300;cash_player_rescued_hostage 1000;cash_team_elimination_bomb_map 3250;cash_team_elimination_hostage_map_ct 3000;cash_team_elimination_hostage_map_t 3000;cash_team_hostage_alive 0;cash_team_hostage_interaction 600;cash_team_loser_bonus 1400;cash_team_loser_bonus_consecutive_rounds 500;cash_team_planted_bomb_but_defused 600;cash_team_rescued_hostage 600;cash_team_terrorist_win_bomb 3500;cash_team_win_by_defusing_bomb 3500;");
-                    Server.ExecuteCommand("cash_team_win_by_hostage_rescue 2900;cash_team_win_by_time_running_out_bomb 3250;cash_team_win_by_time_running_out_hostage 3250;ff_damage_reduction_bullets 0.33;ff_damage_reduction_grenade 0.85;ff_damage_reduction_grenade_self 1;ff_damage_reduction_other 0.4;mp_afterroundmoney 16000;mp_autokick 0;mp_autoteambalance 0;mp_backup_restore_load_autopause 1;mp_backup_round_auto 1;mp_buy_anywhere 0;mp_buy_during_immunity 0;mp_buytime 20;mp_c4timer 40;mp_ct_default_melee weapon_knife;mp_ct_default_primary \"\";mp_ct_default_secondary weapon_hkp2000;mp_death_drop_defuser 1;mp_death_drop_grenade 2;mp_death_drop_gun 1;mp_defuser_allocation 0;mp_drop_knife_enable 0;mp_display_kill_assists 1;mp_endmatch_votenextmap 0;mp_forcecamera 1;mp_free_armor 0;mp_freezetime 18;mp_friendlyfire 1;mp_give_player_c4 1;mp_halftime 1;mp_halftime_duration 15;mp_halftime_pausetimer 0;mp_ignore_round_win_conditions 0;mp_limitteams 0;mp_match_can_clinch 0;mp_match_end_restart 0;mp_maxmoney 16000;mp_maxrounds 24;mp_overtime_enable 0;mp_overtime_halftime_pausetimer 0;mp_overtime_maxrounds 6;mp_overtime_startmoney 10000;mp_playercashawards 1;mp_randomspawn 0;mp_respawn_immunitytime 0;mp_respawn_on_death_ct 0;mp_respawn_on_death_t 0;mp_round_restart_delay 5;mp_roundtime 1.92;mp_roundtime_defuse 1.92;mp_roundtime_hostage 1.92;mp_solid_teammates 1;mp_starting_losses 1;mp_startmoney 16000;mp_t_default_melee weapon_knife;mp_t_default_primary \"\";mp_t_default_secondary weapon_glock;mp_teamcashawards 1;mp_timelimit 0;mp_weapons_allow_map_placed 1;mp_weapons_allow_zeus 1;mp_win_panel_display_time 3;spec_freeze_deathanim_time 0;spec_freeze_time 2;spec_freeze_time_lock 2;spec_replay_enable 0;sv_allow_votes 1;sv_auto_full_alltalk_during_warmup_half_end 0;sv_deadtalk 1;sv_hibernate_postgame_delay 300;sv_ignoregrenaderadio 0;sv_infinite_ammo 0;sv_talk_enemy_dead 0;sv_talk_enemy_living 0;sv_voiceenable 1;tv_relayvoice 1;mp_team_timeout_max 4;mp_team_timeout_time 30;sv_vote_command_delay 0;cash_team_bonus_shorthanded 0;mp_spectators_max 20;mp_team_intro_time 0;mp_restartgame 3;mp_warmup_end;");
+                    Server.ExecuteCommand("cash_team_win_by_hostage_rescue 2900;cash_team_win_by_time_running_out_bomb 3250;cash_team_win_by_time_running_out_hostage 3250;ff_damage_reduction_bullets 0.33;ff_damage_reduction_grenade 0.85;ff_damage_reduction_grenade_self 1;ff_damage_reduction_other 0.4;mp_afterroundmoney 16000;mp_autokick 0;mp_autoteambalance 0;mp_backup_restore_load_autopause 1;mp_backup_round_auto 1;mp_buy_anywhere 0;mp_buy_during_immunity 0;mp_buytime 20;mp_c4timer 40;mp_ct_default_melee weapon_knife;mp_ct_default_primary \"\";mp_ct_default_secondary weapon_hkp2000;mp_death_drop_defuser 1;mp_death_drop_grenade 2;mp_death_drop_gun 1;mp_defuser_allocation 0;mp_drop_knife_enable 0;mp_display_kill_assists 1;mp_endmatch_votenextmap 0;mp_forcecamera 1;mp_free_armor 0;mp_freezetime 18;mp_friendlyfire 1;mp_give_player_c4 1;mp_halftime 1;mp_halftime_duration 15;mp_halftime_pausetimer 0;mp_ignore_round_win_conditions 0;mp_limitteams 0;mp_match_can_clinch 0;mp_match_end_restart 0;mp_maxmoney 16000;mp_maxrounds 24;mp_overtime_enable 0;mp_overtime_halftime_pausetimer 0;mp_overtime_maxrounds 6;mp_overtime_startmoney 10000;mp_playercashawards 1;mp_randomspawn 0;mp_respawn_immunitytime 0;mp_respawn_on_death_ct 0;mp_respawn_on_death_t 0;mp_round_restart_delay 5;mp_roundtime 1.92;mp_roundtime_defuse 1.92;mp_roundtime_hostage 1.92;mp_solid_teammates 1;mp_starting_losses 1;mp_startmoney 16000;mp_t_default_melee weapon_knife;mp_t_default_primary \"\";mp_t_default_secondary weapon_glock;mp_teamcashawards 1;mp_timelimit 0;mp_weapons_allow_map_placed 1;mp_weapons_allow_zeus 1;mp_win_panel_display_time 3;spec_freeze_deathanim_time 0;spec_freeze_time 2;spec_freeze_time_lock 2;spec_replay_enable 0;sv_allow_votes 1;sv_auto_full_alltalk_during_warmup_half_end 0;sv_deadtalk 1;sv_hibernate_postgame_delay 300;sv_ignoregrenaderadio 0;sv_talk_enemy_dead 0;sv_talk_enemy_living 0;sv_voiceenable 1;tv_relayvoice 1;mp_team_timeout_max 4;mp_team_timeout_time 30;sv_vote_command_delay 0;cash_team_bonus_shorthanded 0;mp_spectators_max 20;mp_team_intro_time 0;mp_restartgame 3;mp_warmup_end;");
                 }
             }
             // .friendlyfire / .ff chosen before the match, on top of the cfg and the match config.
@@ -3931,12 +4111,12 @@ namespace MatchZy
                 if (gameMode == 2)
                 {
                     Server.ExecuteCommand("ammo_grenade_limit_default 1;ammo_grenade_limit_flashbang 2;ammo_grenade_limit_total 4;mp_weapons_allow_typecount 5;sv_hide_roundtime_until_seconds 0;bot_quota 0;cash_player_bomb_defused 300;cash_player_bomb_planted 300;cash_player_damage_hostage -30;cash_player_interact_with_hostage 300;cash_player_killed_enemy_default 300;cash_player_killed_enemy_factor 1;cash_player_killed_hostage -1000;cash_player_killed_teammate -300;cash_player_rescued_hostage 1000;cash_team_bonus_shorthanded 1000;cash_team_elimination_bomb_map 2750;cash_team_elimination_hostage_map_ct 2500;cash_team_elimination_hostage_map_t 2500;cash_team_hostage_alive 0;cash_team_hostage_interaction 600;cash_team_loser_bonus 2000;cash_team_loser_bonus_consecutive_rounds 300;cash_team_planted_bomb_but_defused 600;cash_team_rescued_hostage 600;cash_team_terrorist_win_bomb 3000;cash_team_win_by_defusing_bomb 3000;cash_team_win_by_hostage_rescue 2900;cash_team_win_by_time_running_out_bomb 2750;cash_team_win_by_time_running_out_hostage 2750;ff_damage_reduction_bullets 0.33;ff_damage_reduction_grenade 0.85;ff_damage_reduction_grenade_self 1;ff_damage_reduction_other 0.4;mp_afterroundmoney 0;mp_autokick 0;mp_autoteambalance 0;mp_backup_restore_load_autopause 0;mp_backup_round_auto 1;mp_buy_anywhere 0;mp_buy_during_immunity 0;mp_buytime 20;mp_c4timer 40;mp_ct_default_melee weapon_knife;mp_ct_default_primary \"\";mp_ct_default_secondary weapon_hkp2000;mp_death_drop_defuser 1;mp_death_drop_grenade 2;mp_death_drop_gun 1;mp_defuser_allocation 0;mp_drop_knife_enable 0;mp_display_kill_assists 1;mp_endmatch_votenextmap 0;mp_forcecamera 1;mp_free_armor 0;mp_freezetime 10;mp_friendlyfire 1;mp_give_player_c4 1;mp_halftime 1;mp_halftime_duration 15;mp_halftime_pausetimer 0;mp_ignore_round_win_conditions 0;mp_limitteams 0;mp_match_can_clinch 0;mp_match_end_restart 0;mp_maxmoney 8000;");
-                    Server.ExecuteCommand("mp_maxrounds 16;mp_overtime_enable 0;mp_overtime_halftime_pausetimer 0;mp_overtime_maxrounds 4;mp_overtime_startmoney 8000;mp_playercashawards 1;mp_randomspawn 0;mp_respawn_immunitytime 0;mp_respawn_on_death_ct 0;mp_respawn_on_death_t 0;mp_round_restart_delay 7;mp_roundtime 1.5;mp_roundtime_defuse 1.5;mp_roundtime_hostage 1.5;mp_solid_teammates 1;mp_starting_losses 1;mp_startmoney 800;mp_t_default_melee weapon_knife;mp_t_default_primary \"\";mp_t_default_secondary weapon_glock;mp_teamcashawards 1;mp_timelimit 0;mp_weapons_allow_map_placed 1;mp_weapons_allow_zeus 1;mp_win_panel_display_time 3;spec_freeze_deathanim_time 0;spec_freeze_time 2;spec_freeze_time_lock 2;spec_replay_enable 0;sv_allow_votes 0;sv_auto_full_alltalk_during_warmup_half_end 0;sv_deadtalk 1;sv_hibernate_postgame_delay 300;sv_ignoregrenaderadio 0;sv_infinite_ammo 0;sv_talk_enemy_dead 0;sv_talk_enemy_living 0;sv_voiceenable 1;tv_relayvoice 0");
+                    Server.ExecuteCommand("mp_maxrounds 16;mp_overtime_enable 0;mp_overtime_halftime_pausetimer 0;mp_overtime_maxrounds 4;mp_overtime_startmoney 8000;mp_playercashawards 1;mp_randomspawn 0;mp_respawn_immunitytime 0;mp_respawn_on_death_ct 0;mp_respawn_on_death_t 0;mp_round_restart_delay 7;mp_roundtime 1.5;mp_roundtime_defuse 1.5;mp_roundtime_hostage 1.5;mp_solid_teammates 1;mp_starting_losses 1;mp_startmoney 800;mp_t_default_melee weapon_knife;mp_t_default_primary \"\";mp_t_default_secondary weapon_glock;mp_teamcashawards 1;mp_timelimit 0;mp_weapons_allow_map_placed 1;mp_weapons_allow_zeus 1;mp_win_panel_display_time 3;spec_freeze_deathanim_time 0;spec_freeze_time 2;spec_freeze_time_lock 2;spec_replay_enable 0;sv_allow_votes 0;sv_auto_full_alltalk_during_warmup_half_end 0;sv_deadtalk 1;sv_hibernate_postgame_delay 300;sv_ignoregrenaderadio 0;sv_talk_enemy_dead 0;sv_talk_enemy_living 0;sv_voiceenable 1;tv_relayvoice 0");
                 }
                 else
                 {
                     Server.ExecuteCommand("ammo_grenade_limit_default 1;ammo_grenade_limit_flashbang 2;ammo_grenade_limit_total 4;mp_weapons_allow_typecount 5;sv_hide_roundtime_until_seconds 0;bot_quota 0;cash_player_bomb_defused 300;cash_player_bomb_planted 300;cash_player_damage_hostage -30;cash_player_interact_with_hostage 300;cash_player_killed_enemy_default 300;cash_player_killed_enemy_factor 1;cash_player_killed_hostage -1000;cash_player_killed_teammate -300;cash_player_rescued_hostage 1000;cash_team_elimination_bomb_map 3250;cash_team_elimination_hostage_map_ct 3000;cash_team_elimination_hostage_map_t 3000;cash_team_hostage_alive 0;cash_team_hostage_interaction 600;cash_team_loser_bonus 1400;cash_team_loser_bonus_consecutive_rounds 500;cash_team_planted_bomb_but_defused 600;cash_team_rescued_hostage 600;cash_team_terrorist_win_bomb 3500;cash_team_win_by_defusing_bomb 3500;");
-                    Server.ExecuteCommand("cash_team_win_by_hostage_rescue 2900;cash_team_win_by_time_running_out_bomb 3250;cash_team_win_by_time_running_out_hostage 3250;ff_damage_reduction_bullets 0.33;ff_damage_reduction_grenade 0.85;ff_damage_reduction_grenade_self 1;ff_damage_reduction_other 0.4;mp_afterroundmoney 0;mp_autokick 0;mp_autoteambalance 0;mp_backup_restore_load_autopause 1;mp_backup_round_auto 1;mp_buy_anywhere 0;mp_buy_during_immunity 0;mp_buytime 20;mp_c4timer 40;mp_ct_default_melee weapon_knife;mp_ct_default_primary \"\";mp_ct_default_secondary weapon_hkp2000;mp_death_drop_defuser 1;mp_death_drop_grenade 2;mp_death_drop_gun 1;mp_defuser_allocation 0;mp_drop_knife_enable 0;mp_display_kill_assists 1;mp_endmatch_votenextmap 0;mp_forcecamera 1;mp_free_armor 0;mp_freezetime 18;mp_friendlyfire 1;mp_give_player_c4 1;mp_halftime 1;mp_halftime_duration 15;mp_halftime_pausetimer 0;mp_ignore_round_win_conditions 0;mp_limitteams 0;mp_match_can_clinch 0;mp_match_end_restart 0;mp_maxmoney 16000;mp_maxrounds 24;mp_overtime_enable 0;mp_overtime_halftime_pausetimer 0;mp_overtime_maxrounds 6;mp_overtime_startmoney 10000;mp_playercashawards 1;mp_randomspawn 0;mp_respawn_immunitytime 0;mp_respawn_on_death_ct 0;mp_respawn_on_death_t 0;mp_round_restart_delay 5;mp_roundtime 1.92;mp_roundtime_defuse 1.92;mp_roundtime_hostage 1.92;mp_solid_teammates 1;mp_starting_losses 1;mp_startmoney 800;mp_t_default_melee weapon_knife;mp_t_default_primary \"\";mp_t_default_secondary weapon_glock;mp_teamcashawards 1;mp_timelimit 0;mp_weapons_allow_map_placed 1;mp_weapons_allow_zeus 1;mp_win_panel_display_time 3;spec_freeze_deathanim_time 0;spec_freeze_time 2;spec_freeze_time_lock 2;spec_replay_enable 0;sv_allow_votes 1;sv_auto_full_alltalk_during_warmup_half_end 0;sv_deadtalk 1;sv_hibernate_postgame_delay 300;sv_ignoregrenaderadio 0;sv_infinite_ammo 0;sv_talk_enemy_dead 0;sv_talk_enemy_living 0;sv_voiceenable 1;tv_relayvoice 1;mp_team_timeout_max 4;mp_team_timeout_time 30;sv_vote_command_delay 0;cash_team_bonus_shorthanded 0;mp_spectators_max 20;mp_team_intro_time 0;mp_restartgame 3;mp_warmup_end;");
+                    Server.ExecuteCommand("cash_team_win_by_hostage_rescue 2900;cash_team_win_by_time_running_out_bomb 3250;cash_team_win_by_time_running_out_hostage 3250;ff_damage_reduction_bullets 0.33;ff_damage_reduction_grenade 0.85;ff_damage_reduction_grenade_self 1;ff_damage_reduction_other 0.4;mp_afterroundmoney 0;mp_autokick 0;mp_autoteambalance 0;mp_backup_restore_load_autopause 1;mp_backup_round_auto 1;mp_buy_anywhere 0;mp_buy_during_immunity 0;mp_buytime 20;mp_c4timer 40;mp_ct_default_melee weapon_knife;mp_ct_default_primary \"\";mp_ct_default_secondary weapon_hkp2000;mp_death_drop_defuser 1;mp_death_drop_grenade 2;mp_death_drop_gun 1;mp_defuser_allocation 0;mp_drop_knife_enable 0;mp_display_kill_assists 1;mp_endmatch_votenextmap 0;mp_forcecamera 1;mp_free_armor 0;mp_freezetime 18;mp_friendlyfire 1;mp_give_player_c4 1;mp_halftime 1;mp_halftime_duration 15;mp_halftime_pausetimer 0;mp_ignore_round_win_conditions 0;mp_limitteams 0;mp_match_can_clinch 0;mp_match_end_restart 0;mp_maxmoney 16000;mp_maxrounds 24;mp_overtime_enable 0;mp_overtime_halftime_pausetimer 0;mp_overtime_maxrounds 6;mp_overtime_startmoney 10000;mp_playercashawards 1;mp_randomspawn 0;mp_respawn_immunitytime 0;mp_respawn_on_death_ct 0;mp_respawn_on_death_t 0;mp_round_restart_delay 5;mp_roundtime 1.92;mp_roundtime_defuse 1.92;mp_roundtime_hostage 1.92;mp_solid_teammates 1;mp_starting_losses 1;mp_startmoney 800;mp_t_default_melee weapon_knife;mp_t_default_primary \"\";mp_t_default_secondary weapon_glock;mp_teamcashawards 1;mp_timelimit 0;mp_weapons_allow_map_placed 1;mp_weapons_allow_zeus 1;mp_win_panel_display_time 3;spec_freeze_deathanim_time 0;spec_freeze_time 2;spec_freeze_time_lock 2;spec_replay_enable 0;sv_allow_votes 1;sv_auto_full_alltalk_during_warmup_half_end 0;sv_deadtalk 1;sv_hibernate_postgame_delay 300;sv_ignoregrenaderadio 0;sv_talk_enemy_dead 0;sv_talk_enemy_living 0;sv_voiceenable 1;tv_relayvoice 1;mp_team_timeout_max 4;mp_team_timeout_time 30;sv_vote_command_delay 0;cash_team_bonus_shorthanded 0;mp_spectators_max 20;mp_team_intro_time 0;mp_restartgame 3;mp_warmup_end;");
                 }
             }
             // .friendlyfire / .ff chosen before the match, on top of the cfg and the match config.
@@ -3965,12 +4145,12 @@ namespace MatchZy
                 if (gameMode == 2)
                 {
                     Server.ExecuteCommand("ammo_grenade_limit_default 1;ammo_grenade_limit_flashbang 2;ammo_grenade_limit_total 4;mp_weapons_allow_typecount 5;sv_hide_roundtime_until_seconds 0;bot_quota 0;cash_player_bomb_defused 300;cash_player_bomb_planted 300;cash_player_damage_hostage -30;cash_player_interact_with_hostage 300;cash_player_killed_enemy_default 300;cash_player_killed_enemy_factor 1;cash_player_killed_hostage -1000;cash_player_killed_teammate -300;cash_player_rescued_hostage 1000;cash_team_bonus_shorthanded 0;cash_team_elimination_bomb_map 2750;cash_team_elimination_hostage_map_ct 2500;cash_team_elimination_hostage_map_t 2500;cash_team_hostage_alive 0;cash_team_hostage_interaction 600;cash_team_loser_bonus 2000;cash_team_loser_bonus_consecutive_rounds 300;cash_team_planted_bomb_but_defused 600;cash_team_rescued_hostage 600;cash_team_terrorist_win_bomb 3000;cash_team_win_by_defusing_bomb 3000;cash_team_win_by_hostage_rescue 2900;cash_team_win_by_time_running_out_bomb 2750;cash_team_win_by_time_running_out_hostage 2750;ff_damage_reduction_bullets 0.33;ff_damage_reduction_grenade 0.85;ff_damage_reduction_grenade_self 1;ff_damage_reduction_other 0.4;mp_afterroundmoney 0;mp_autokick 0;mp_autoteambalance 0;mp_backup_restore_load_autopause 0;mp_backup_round_auto 1;mp_buy_anywhere 0;mp_buy_during_immunity 0;mp_buytime 20;mp_c4timer 40;mp_ct_default_melee weapon_knife;mp_ct_default_primary \"\";mp_ct_default_secondary weapon_hkp2000;mp_death_drop_defuser 1;mp_death_drop_grenade 2;mp_death_drop_gun 1;mp_defuser_allocation 0;mp_drop_knife_enable 0;mp_display_kill_assists 1;mp_endmatch_votenextmap 0;mp_forcecamera 1;mp_free_armor 0;mp_freezetime 10;mp_friendlyfire 1;mp_give_player_c4 1;mp_halftime 1;mp_halftime_duration 15;mp_halftime_pausetimer 0;mp_ignore_round_win_conditions 0;mp_limitteams 0;mp_match_can_clinch 1;mp_match_end_restart 0;mp_maxmoney 8000;");
-                    Server.ExecuteCommand("mp_maxrounds 16;mp_overtime_enable 1;mp_overtime_halftime_pausetimer 0;mp_overtime_maxrounds 6;mp_overtime_startmoney 8000;mp_playercashawards 1;mp_randomspawn 0;mp_respawn_immunitytime 0;mp_respawn_on_death_ct 0;mp_respawn_on_death_t 0;mp_round_restart_delay 7;mp_roundtime 1.5;mp_roundtime_defuse 1.5;mp_roundtime_hostage 1.5;mp_solid_teammates 1;mp_starting_losses 1;mp_startmoney 800;mp_t_default_melee weapon_knife;mp_t_default_primary \"\";mp_t_default_secondary weapon_glock;mp_teamcashawards 1;mp_timelimit 0;mp_weapons_allow_map_placed 1;mp_weapons_allow_zeus 1;mp_win_panel_display_time 3;spec_freeze_deathanim_time 0;spec_freeze_time 2;spec_freeze_time_lock 2;spec_replay_enable 0;sv_allow_votes 0;sv_auto_full_alltalk_during_warmup_half_end 0;sv_deadtalk 1;sv_hibernate_postgame_delay 300;sv_ignoregrenaderadio 0;sv_infinite_ammo 0;sv_talk_enemy_dead 0;sv_talk_enemy_living 0;sv_voiceenable 1;tv_relayvoice 1;mp_team_timeout_max 1;mp_team_timeout_time 60;mp_team_timeout_ot_max 1;mp_team_timeout_ot_add_each 1;mp_team_timeout_ot_add_once 1");
+                    Server.ExecuteCommand("mp_maxrounds 16;mp_overtime_enable 1;mp_overtime_halftime_pausetimer 0;mp_overtime_maxrounds 6;mp_overtime_startmoney 8000;mp_playercashawards 1;mp_randomspawn 0;mp_respawn_immunitytime 0;mp_respawn_on_death_ct 0;mp_respawn_on_death_t 0;mp_round_restart_delay 7;mp_roundtime 1.5;mp_roundtime_defuse 1.5;mp_roundtime_hostage 1.5;mp_solid_teammates 1;mp_starting_losses 1;mp_startmoney 800;mp_t_default_melee weapon_knife;mp_t_default_primary \"\";mp_t_default_secondary weapon_glock;mp_teamcashawards 1;mp_timelimit 0;mp_weapons_allow_map_placed 1;mp_weapons_allow_zeus 1;mp_win_panel_display_time 3;spec_freeze_deathanim_time 0;spec_freeze_time 2;spec_freeze_time_lock 2;spec_replay_enable 0;sv_allow_votes 0;sv_auto_full_alltalk_during_warmup_half_end 0;sv_deadtalk 1;sv_hibernate_postgame_delay 300;sv_ignoregrenaderadio 0;sv_talk_enemy_dead 0;sv_talk_enemy_living 0;sv_voiceenable 1;tv_relayvoice 1;mp_team_timeout_max 1;mp_team_timeout_time 60;mp_team_timeout_ot_max 1;mp_team_timeout_ot_add_each 1;mp_team_timeout_ot_add_once 1");
                 }
                 else
                 {
                     Server.ExecuteCommand("ammo_grenade_limit_default 1;ammo_grenade_limit_flashbang 2;ammo_grenade_limit_total 4;mp_weapons_allow_typecount 5;sv_hide_roundtime_until_seconds 0;bot_quota 0;cash_player_bomb_defused 300;cash_player_bomb_planted 300;cash_player_damage_hostage -30;cash_player_interact_with_hostage 300;cash_player_killed_enemy_default 300;cash_player_killed_enemy_factor 1;cash_player_killed_hostage -1000;cash_player_killed_teammate -300;cash_player_rescued_hostage 1000;cash_team_elimination_bomb_map 3250;cash_team_elimination_hostage_map_ct 3000;cash_team_elimination_hostage_map_t 3000;cash_team_hostage_alive 0;cash_team_hostage_interaction 600;cash_team_loser_bonus 1400;cash_team_loser_bonus_consecutive_rounds 500;cash_team_planted_bomb_but_defused 600;cash_team_rescued_hostage 600;cash_team_terrorist_win_bomb 3500;cash_team_win_by_defusing_bomb 3500;");
-                    Server.ExecuteCommand("cash_team_win_by_hostage_rescue 2900;cash_team_win_by_time_running_out_bomb 3250;cash_team_win_by_time_running_out_hostage 3250;ff_damage_reduction_bullets 0.33;ff_damage_reduction_grenade 0.85;ff_damage_reduction_grenade_self 1;ff_damage_reduction_other 0.4;mp_afterroundmoney 0;mp_autokick 0;mp_autoteambalance 0;mp_backup_restore_load_autopause 1;mp_backup_round_auto 1;mp_buy_anywhere 0;mp_buy_during_immunity 0;mp_buytime 20;mp_c4timer 40;mp_ct_default_melee weapon_knife;mp_ct_default_primary \"\";mp_ct_default_secondary weapon_hkp2000;mp_death_drop_defuser 1;mp_death_drop_grenade 2;mp_death_drop_gun 1;mp_defuser_allocation 0;mp_drop_knife_enable 0;mp_display_kill_assists 1;mp_endmatch_votenextmap 0;mp_forcecamera 1;mp_free_armor 0;mp_freezetime 18;mp_friendlyfire 1;mp_give_player_c4 1;mp_halftime 1;mp_halftime_duration 15;mp_halftime_pausetimer 0;mp_ignore_round_win_conditions 0;mp_limitteams 0;mp_match_can_clinch 1;mp_match_end_restart 0;mp_maxmoney 16000;mp_maxrounds 24;mp_overtime_enable 1;mp_overtime_halftime_pausetimer 0;mp_overtime_maxrounds 6;mp_overtime_startmoney 10000;mp_playercashawards 1;mp_randomspawn 0;mp_respawn_immunitytime 0;mp_respawn_on_death_ct 0;mp_respawn_on_death_t 0;mp_round_restart_delay 5;mp_roundtime 1.92;mp_roundtime_defuse 1.92;mp_roundtime_hostage 1.92;mp_solid_teammates 1;mp_starting_losses 1;mp_startmoney 800;mp_t_default_melee weapon_knife;mp_t_default_primary \"\";mp_t_default_secondary weapon_glock;mp_teamcashawards 1;mp_timelimit 0;mp_weapons_allow_map_placed 1;mp_weapons_allow_zeus 1;mp_win_panel_display_time 3;spec_freeze_deathanim_time 0;spec_freeze_time 2;spec_freeze_time_lock 2;spec_replay_enable 0;sv_allow_votes 1;sv_auto_full_alltalk_during_warmup_half_end 0;sv_deadtalk 1;sv_hibernate_postgame_delay 300;sv_ignoregrenaderadio 0;sv_infinite_ammo 0;sv_talk_enemy_dead 0;sv_talk_enemy_living 0;sv_voiceenable 1;tv_relayvoice 1;mp_team_timeout_max 4;mp_team_timeout_time 30;sv_vote_command_delay 0;cash_team_bonus_shorthanded 0;mp_spectators_max 20;mp_team_intro_time 0;");
+                    Server.ExecuteCommand("cash_team_win_by_hostage_rescue 2900;cash_team_win_by_time_running_out_bomb 3250;cash_team_win_by_time_running_out_hostage 3250;ff_damage_reduction_bullets 0.33;ff_damage_reduction_grenade 0.85;ff_damage_reduction_grenade_self 1;ff_damage_reduction_other 0.4;mp_afterroundmoney 0;mp_autokick 0;mp_autoteambalance 0;mp_backup_restore_load_autopause 1;mp_backup_round_auto 1;mp_buy_anywhere 0;mp_buy_during_immunity 0;mp_buytime 20;mp_c4timer 40;mp_ct_default_melee weapon_knife;mp_ct_default_primary \"\";mp_ct_default_secondary weapon_hkp2000;mp_death_drop_defuser 1;mp_death_drop_grenade 2;mp_death_drop_gun 1;mp_defuser_allocation 0;mp_drop_knife_enable 0;mp_display_kill_assists 1;mp_endmatch_votenextmap 0;mp_forcecamera 1;mp_free_armor 0;mp_freezetime 18;mp_friendlyfire 1;mp_give_player_c4 1;mp_halftime 1;mp_halftime_duration 15;mp_halftime_pausetimer 0;mp_ignore_round_win_conditions 0;mp_limitteams 0;mp_match_can_clinch 1;mp_match_end_restart 0;mp_maxmoney 16000;mp_maxrounds 24;mp_overtime_enable 1;mp_overtime_halftime_pausetimer 0;mp_overtime_maxrounds 6;mp_overtime_startmoney 10000;mp_playercashawards 1;mp_randomspawn 0;mp_respawn_immunitytime 0;mp_respawn_on_death_ct 0;mp_respawn_on_death_t 0;mp_round_restart_delay 5;mp_roundtime 1.92;mp_roundtime_defuse 1.92;mp_roundtime_hostage 1.92;mp_solid_teammates 1;mp_starting_losses 1;mp_startmoney 800;mp_t_default_melee weapon_knife;mp_t_default_primary \"\";mp_t_default_secondary weapon_glock;mp_teamcashawards 1;mp_timelimit 0;mp_weapons_allow_map_placed 1;mp_weapons_allow_zeus 1;mp_win_panel_display_time 3;spec_freeze_deathanim_time 0;spec_freeze_time 2;spec_freeze_time_lock 2;spec_replay_enable 0;sv_allow_votes 1;sv_auto_full_alltalk_during_warmup_half_end 0;sv_deadtalk 1;sv_hibernate_postgame_delay 300;sv_ignoregrenaderadio 0;sv_talk_enemy_dead 0;sv_talk_enemy_living 0;sv_voiceenable 1;tv_relayvoice 1;mp_team_timeout_max 4;mp_team_timeout_time 30;sv_vote_command_delay 0;cash_team_bonus_shorthanded 0;mp_spectators_max 20;mp_team_intro_time 0;");
                 }
                 // Match config cvars go in before the restart, as in ExecModeCfg, so round 1 already uses them
                 // (mp_team_timeout_max is read by the restart).
@@ -4023,7 +4203,22 @@ namespace MatchZy
                 player.PrintToChat(Localizer.ForPlayer(player, lineKey, label, chunk));
         }
 
-        private void SendAvailableCommandsMessage(CCSPlayerController? player)
+        /// <summary>
+        /// The short practice help: the three lineup commands a new player needs, the everyday
+        /// basics, and where the rest is. Sent by .help and when practice starts.
+        /// </summary>
+        private void SendPracticeQuickHelp(CCSPlayerController player)
+        {
+            string L(string key, params object[] a) => Localizer.ForPlayer(player, key, a);
+            player.PrintToChat($"{chatPrefix} {L("matchzy.help.practice.title")}");
+            player.PrintToChat(L("matchzy.help.quick.save"));
+            player.PrintToChat(L("matchzy.help.quick.show"));
+            player.PrintToChat(L("matchzy.help.quick.train"));
+            PrintHelpLine(player, "matchzy.help.line", L("matchzy.help.label.basics"), ".spawn .bot .nobot .clear .rethrow .cam .last .god .ct .t");
+            player.PrintToChat(L("matchzy.help.quick.more"));
+        }
+
+        private void SendAvailableCommandsMessage(CCSPlayerController? player, bool full = false)
         {
             if (!IsPlayerValid(player))
                 return;
@@ -4035,12 +4230,20 @@ namespace MatchZy
             {
                 // Chat summary in the player's language; the command names themselves are not translated.
                 string L(string key, params object[] a) => Localizer.ForPlayer(player!, key, a);
+                // Plain .help: the short list. ".help more": everything, by group.
+                if (!full)
+                {
+                    SendPracticeQuickHelp(player!);
+                    return;
+                }
                 player!.PrintToChat($"{chatPrefix} {L("matchzy.help.practice.title")}");
                 PrintHelpLine(player!, "matchzy.help.line", L("matchzy.help.label.spawns"), ".spawn .ctspawn .tspawn .bestspawn .worstspawn .spawns");
                 PrintHelpLine(player!, "matchzy.help.line", L("matchzy.help.label.bots"), ".bot .cbot .boost .runboost .nobot .dismiss .dismissall .kevlar .armor .botgun .botshoot .botrespawn .startround");
                 PrintHelpLine(player!, "matchzy.help.line", L("matchzy.help.label.replay"), ".rec .stoprecord .replay .saverec .loadrec .stratrec .strat .strats .createstrat .stratslot");
                 PrintHelpLine(player!, "matchzy.help.line", L("matchzy.help.label.positions"), ".sbp .lbp .botspawn .placebot .showbotspawn .botjiggle");
-                PrintHelpLine(player!, "matchzy.help.line", L("matchzy.help.label.nades"), ".savenade .loadnade .listnades .rethrow .throwindex");
+                PrintHelpLine(player!, "matchzy.help.line", L("matchzy.help.label.nades"), ".rethrow .throwindex .nadespeed .throwsync .follownade .traj");
+                PrintHelpLine(player!, "matchzy.help.line", L("matchzy.help.label.lineups"), ".save .savenade .shownades .hidenades .nades .loadnade .listnades .train .skip .nextnade .prevnade");
+                PrintHelpLine(player!, "matchzy.help.line", L("matchzy.help.label.finder"), ".draw .find .next .prev .results");
                 PrintHelpLine(player!, "matchzy.help.line", L("matchzy.help.label.utility"), ".clear .ff .god .xray .expire .coloredsmokes .traj .impacts .break .cam .timer");
                 PrintHelpLine(player!, "matchzy.help.line", L("matchzy.help.label.teams"), ".ct .t .spec");
                 if (isAdmin)
@@ -4050,20 +4253,31 @@ namespace MatchZy
                 player.PrintToChat($" {L(isAdmin ? "matchzy.help.fulllist.admin" : "matchzy.help.fulllist")}");
 
                 // Console output (unchanged - detailed practice docs)
-                player.PrintToConsole("=== Practice Mode Command List ===\n");
-                player.PrintToConsole("\n【Spawn Point Operations】\n" + ".spawn <number>  Teleport to the specified competitive spawn point of your team\n" + ".ctspawn <number>  Teleport to the specified CT competitive spawn point (alias: .cts)\n" + ".tspawn <number>  Teleport to the specified T competitive spawn point (alias: .ts)\n" + ".bestspawn  Teleport to the nearest team spawn point\n" + ".worstspawn  Teleport to the farthest team spawn point\n" + ".bestctspawn  Teleport to the nearest CT spawn point\n" + ".worstctspawn  Teleport to the farthest CT spawn point\n" + ".besttspawn  Teleport to the nearest T spawn point\n" + ".worsttspawn  Teleport to the farthest T spawn point\n" + ".showspawns  Highlight all competitive spawn points\n" + ".hidespawns  Hide highlighted spawn points\n");
-                player.PrintToConsole("\n【Bot Control】\n" + ".bot  Add a bot at the player's current position\n" + ".crouchbot  Add a crouching bot at the player's current position (alias: .cbot)\n" + ".boost  Add a bot at the current position and boost the player on top of it\n" + ".runboost  Ride the bot at your aim; it runs with your W/A/S/D (.runboost again stops)\n" + ".kevlar  Toggle kevlar of the bot at your aim\n" + ".armor  Toggle kevlar + helmet of the bot at your aim\n" + ".botgun <weapon>  Give the bot at your aim a weapon (ak47, awp, deagle, ...)\n" + ".dismiss  Remove the bot at your aim\n" + ".dismissall  Remove all bots\n" + ".xray  Toggle players glowing through walls\n" + ".expire  Toggle smokes and molotovs not running out\n" + ".coloredsmokes  Toggle colored smokes\n" + ".crouchboost  Add a crouching bot and boost the player on top of it\n" + ".nobot  Remove the bot under the crosshair\n" + ".clearbots  Remove all bots\n" + ".kicklastbot  Remove the most recently added bot\n" + ".botshoot  Toggle bots shooting back (they stay on their spot)\n" + ".botreactiontime <0-1000>  Delay in ms before a bot fires at you (default 500)\n" + ".botrespawn  Toggle bots respawning after death\n" + ".botlifereg  Toggle bot health regeneration\n" + ".startround  New round: random spawns, bots reset, 5 second freeze\n" + ".rec  Start/stop recording your movement path\n" + ".stoprecord  Stop your .rec, .stratrec or .stratslot recording (or double right click / Shift + E)\n" + ".createstrat <name>  Create an empty strategy for your team\n" + ".stratslot <name> <1-5>  Record one slot while bots play the others\n" + ".strats  Strategy menu\n" + ".stratrec  Record a strategy: every living player on your team is a role (3 second countdown)\n" + ".strat [name] [me <role>]  Play the last or a saved strategy with bots (.strat stop ends it)\n" + ".savestrat <name>  Save the last strategy on this map\n" + ".liststrat  List the saved strategies on this map\n" + ".delstrat <name>  Delete a saved strategy\n" + ".replay [t|ct] [loop]  A bot replays your last recorded path (.replay stop ends it)\n" + ".saverec <name>  Save your last path on this map\n" + ".loadrec <name>  Load a saved path for .replay\n" + ".listrec  List the saved paths on this map\n" + ".delrec <name>  Delete a saved path\n" + ".showrec  Show/hide your path and throw spots on the map (only you see it)\n");
-                player.PrintToConsole("\n【Bot Positions】\n" + ".savebotpos <name>  Save your current spot as a named bot placement for this map (alias: .sbp)\n" + ".loadbotpos <name>  Spawn a bot at that saved spot; no name spawns all saved for this map (alias: .lbp)\n" + ".listbotpos  List saved bot placement names on this map (alias: .listbp)\n" + ".delbotpos <name>  Delete a saved bot placement (alias: .dbp)\n" + ".showbotpos  Toggle in-world markers at every saved bot placement (alias: .showbp)\n" + ".botjiggle  Toggle all practice bots strafing side-to-side (matchzy_botjiggle_range tunes width)\n" + ".botjigglerange <units>  Set the botjiggle width\n" + ".botjigglerandom  Toggle: only a random half of the bots jiggle\n" + ".botspawn <name>  Add your current spot to a named bot spawn pool\n" + ".placebot <number> <name>  Replace the bots with bots on random spots of a pool\n" + ".placenewbot <number> <name>  Add bots on random spots of a pool\n" + ".listbotspawn  List the bot spawn pools on this map\n" + ".delbotspawn <name>  Delete a bot spawn pool\n" + ".showbotspawn  Toggle green boxes on saved bot spawn spots (stand in one + E deletes it)\n");
-                player.PrintToConsole("\n【Teams & Modes】\n" + ".ct, .t, .spec  Switch the player to the requested team\n" + ".fas /.watchme /.observeme  Force all players into spectator mode except the one issuing the command\n" + ".dryrun [0-60]  Play normal rounds with $16,000 and a 6-second freeze time, or the seconds given (alias: .dry). .rr [0-60] restarts the round\n" + ".god  Enable God Mode\n" + ".liferegon  Toggle your own health regeneration\n" + ".allliferegon <true|false>  Health regeneration for every player\n" + ".slp / .tlp / .dlp  Save / teleport to / delete your saved location (after a death you respawn there)\n");
-                player.PrintToConsole("\n【Grenade Management】\n" + ".savenade <n> <optional description>  Save a grenade crosshair (alias: .sn)\n" + ".loadnade <n>  Load a grenade crosshair (alias: .ln)\n" + ".deletenade <n>  Delete a saved grenade crosshair from file (alias: .dn)\n" + ".importnade <code>  Save a crosshair using a code printed in chat or from savednades.cfg\n" + ".listnades <optional filter>  List all saved crosshairs, filter optional (alias: .lin)\n");
-                player.PrintToConsole("\n【Grenade Throwing】\n" + ".rethrow  Re-throw your last thrown grenade (alias: .rt)\n" + ".last  Teleport to where you threw your last grenade\n" + ".back <number>  Teleport to a specific grenade history position\n" + ".delay <delay_in_seconds>  Set delay on last grenade (used with .rethrow or .throwindex)\n" + ".throwindex <index> <optional index> <optional index>  Throw grenade(s) from specific history index(es)\n" + ".lastindex  Print the index of your last thrown grenade\n" + ".rethrowsmoke  Throw your last smoke grenade\n" + ".rethrownade  Throw your last HE grenade\n" + ".rethrowflash  Throw your last flashbang\n" + ".rethrowmolotov  Throw your last molotov/incendiary\n" + ".rethrowdecoy  Throw your last decoy\n");
-                player.PrintToConsole("\n【Utilities】\n" + ".clear  Clear all active smokes, molotovs, and incendiaries\n" + ".fastforward  Fast forward server time by 10 seconds (alias: .ff)\n" + ".noflash  Toggle flash immunity (players without noflash still get blinded, alias: .noblind)\n" + ".timer  Start a timer immediately; use .timer again to stop and show duration\n" + ".break  Break all breakable entities (windows, wooden doors, vents, etc.)\n" + ".nobreak  Restore all breakable entities ");
-                player.PrintToConsole("\n【Display & Toggles】\n" + ".solid  Toggle mp_solid_teammates (teammate collision) - Current: " + ConVar.Find("mp_solid_teammates")!.GetPrimitiveValue<int>() + "\n" + ".impacts  Toggle sv_showimpacts (show bullet impacts) - Current: " + ConVar.Find("sv_showimpacts")!.GetPrimitiveValue<int>() + "\n" + ".traj  Toggle sv_grenade_trajectory_prac_pipreview (grenade trajectory preview) - Current: " + ConVar.Find("sv_grenade_trajectory_prac_pipreview")!.GetPrimitiveValue<bool>() + "\n");
+                // The detailed practice list, printed as one table (PrintPracticeHelpTable).
+                var practiceHelpBlocks = new List<string>();
+                practiceHelpBlocks.Add("【Spawn Point Operations】\n" + ".spawn <number>  Teleport to the specified competitive spawn point of your team\n" + ".ctspawn <number>  Teleport to the specified CT competitive spawn point (alias: .cts)\n" + ".tspawn <number>  Teleport to the specified T competitive spawn point (alias: .ts)\n" + ".bestspawn  Teleport to the nearest team spawn point\n" + ".worstspawn  Teleport to the farthest team spawn point\n" + ".bestctspawn  Teleport to the nearest CT spawn point\n" + ".worstctspawn  Teleport to the farthest CT spawn point\n" + ".besttspawn  Teleport to the nearest T spawn point\n" + ".worsttspawn  Teleport to the farthest T spawn point\n" + ".showspawns  Highlight all competitive spawn points\n" + ".hidespawns  Hide highlighted spawn points\n");
+                practiceHelpBlocks.Add("【Bot Control】\n" + ".bot  Add a bot at the player's current position\n" + ".crouchbot  Add a crouching bot at the player's current position (alias: .cbot)\n" + ".boost  Add a bot at the current position and boost the player on top of it\n" + ".runboost  Ride the bot at your aim; it runs with your W/A/S/D (.runboost again stops)\n" + ".kevlar  Toggle kevlar of the bot at your aim\n" + ".armor  Toggle kevlar + helmet of the bot at your aim\n" + ".botgun <weapon>  Give the bot at your aim a weapon (ak47, awp, deagle, ...)\n" + ".dismiss  Remove the bot at your aim\n" + ".dismissall  Remove all bots\n" + ".xray  Toggle players glowing through walls\n" + ".expire  Toggle smokes and molotovs not running out\n" + ".coloredsmokes  Toggle colored smokes\n" + ".crouchboost  Add a crouching bot and boost the player on top of it\n" + ".nobot  Remove the bot under the crosshair\n" + ".clearbots  Remove all bots\n" + ".kicklastbot  Remove the most recently added bot\n" + ".botshoot  Toggle bots shooting back (they stay on their spot)\n" + ".botreactiontime <0-1000>  Delay in ms before a bot fires at you (default 500)\n" + ".botrespawn  Toggle bots respawning after death\n" + ".botlifereg  Toggle bot health regeneration\n" + ".startround  New round: random spawns, bots reset, 5 second freeze\n" + ".rec  Start/stop recording your movement path\n" + ".stoprecord  Stop your .rec, .stratrec or .stratslot recording (or double right click / Shift + E)\n" + ".createstrat <name>  Create an empty strategy for your team\n" + ".stratslot <name> <1-5>  Record one slot while bots play the others\n" + ".strats  Strategy menu\n" + ".stratrec  Record a strategy: every living player on your team is a role (3 second countdown)\n" + ".strat [name] [me <role>]  Play the last or a saved strategy with bots (.strat stop ends it)\n" + ".savestrat <name>  Save the last strategy on this map\n" + ".liststrat  List the saved strategies on this map\n" + ".delstrat <name>  Delete a saved strategy\n" + ".replay [t|ct] [loop]  A bot replays your last recorded path (.replay stop ends it)\n" + ".saverec <name>  Save your last path on this map\n" + ".loadrec <name>  Load a saved path for .replay\n" + ".listrec  List the saved paths on this map\n" + ".delrec <name>  Delete a saved path\n" + ".showrec  Show/hide your path and throw spots on the map (only you see it)\n");
+                practiceHelpBlocks.Add("【Bot Positions】\n" + ".savebotpos <name>  Save your current spot as a named bot placement for this map (alias: .sbp)\n" + ".loadbotpos <name>  Spawn a bot at that saved spot; no name spawns all saved for this map (alias: .lbp)\n" + ".listbotpos  List saved bot placement names on this map (alias: .listbp)\n" + ".delbotpos <name>  Delete a saved bot placement (alias: .dbp)\n" + ".showbotpos  Toggle in-world markers at every saved bot placement (alias: .showbp)\n" + ".botjiggle  Toggle all practice bots strafing side-to-side (matchzy_botjiggle_range tunes width)\n" + ".botjigglerange <units>  Set the botjiggle width\n" + ".botjigglerandom  Toggle: only a random half of the bots jiggle\n" + ".botspawn <name>  Add your current spot to a named bot spawn pool\n" + ".placebot <number> <name>  Replace the bots with bots on random spots of a pool\n" + ".placenewbot <number> <name>  Add bots on random spots of a pool\n" + ".listbotspawn  List the bot spawn pools on this map\n" + ".delbotspawn <name>  Delete a bot spawn pool\n" + ".showbotspawn  Toggle green boxes on saved bot spawn spots (stand in one + E deletes it)\n");
+                practiceHelpBlocks.Add("【Teams & Modes】\n" + ".ct, .t, .spec  Switch the player to the requested team\n" + ".fas /.watchme /.observeme  Force all players into spectator mode except the one issuing the command\n" + ".dryrun [0-60]  Play normal rounds with $16,000 and a 6-second freeze time, or the seconds given (alias: .dry). .rr [0-60] restarts the round\n" + ".god  Enable God Mode\n" + ".liferegon  Toggle your own health regeneration\n" + ".allliferegon <true|false>  Health regeneration for every player\n" + ".slp / .tlp / .dlp  Save / teleport to / delete your saved location (after a death you respawn there)\n");
+                practiceHelpBlocks.Add("【Grenade Management】\n" + ".savenade <n> <optional description>  Save a grenade crosshair (alias: .sn)\n" + ".loadnade <n>  Load a grenade crosshair (alias: .ln)\n" + ".deletenade <n>  Delete a saved grenade crosshair from file (alias: .dn)\n" + ".importnade <code>  Save a crosshair using a code printed in chat or from savednades.cfg\n" + ".listnades <optional filter>  List all saved crosshairs, filter optional (alias: .lin)\n");
+                practiceHelpBlocks.Add("【Grenade Throwing】\n" + ".rethrow  Re-throw your last thrown grenade (alias: .rt)\n" + ".last  Teleport to where you threw your last grenade\n" + ".back <number>  Teleport to a specific grenade history position\n" + ".delay <delay_in_seconds>  Set delay on last grenade (used with .rethrow or .throwindex)\n" + ".throwindex <index> <optional index> <optional index>  Throw grenade(s) from specific history index(es)\n" + ".lastindex  Print the index of your last thrown grenade\n" + ".rethrowsmoke  Throw your last smoke grenade\n" + ".rethrownade  Throw your last HE grenade\n" + ".rethrowflash  Throw your last flashbang\n" + ".rethrowmolotov  Throw your last molotov/incendiary\n" + ".rethrowdecoy  Throw your last decoy\n");
+                practiceHelpBlocks.Add("【Utilities】\n" + ".clear  Clear all active smokes, molotovs, and incendiaries\n" + ".fastforward  Fast forward server time by 10 seconds (alias: .ff)\n" + ".noflash  Toggle flash immunity (players without noflash still get blinded, alias: .noblind)\n" + ".timer  Start a timer immediately; use .timer again to stop and show duration\n" + ".break  Break all breakable entities (windows, wooden doors, vents, etc.)\n" + ".nobreak  Restore all breakable entities ");
+                practiceHelpBlocks.Add("【Display & Toggles】\n" + ".solid  Toggle mp_solid_teammates (teammate collision) - Current: " + ConVar.Find("mp_solid_teammates")!.GetPrimitiveValue<int>() + "\n" + ".impacts  Toggle sv_showimpacts (show bullet impacts) - Current: " + ConVar.Find("sv_showimpacts")!.GetPrimitiveValue<int>() + "\n" + ".traj  Toggle sv_grenade_trajectory_prac_pipreview (grenade trajectory preview) - Current: " + ConVar.Find("sv_grenade_trajectory_prac_pipreview")!.GetPrimitiveValue<bool>() + "\n");
+                practiceHelpBlocks.Add("【Movement】\n" + ".jump  Make the bot at your aim jump once\n" + ".bhop  Toggle auto bunnyhop (hold jump) for everyone\n" + ".r  Respawn yourself\n" + ".rr  Restart the game for everyone (admin, alias: .rs)");
+                PrintPracticeHelpTable(player, practiceHelpBlocks);
                 return;
             }
 
             // ── DRY RUN ──
             string H(string key, params object[] a) => Localizer.ForPlayer(player!, key, a);
+            // Every other mode: the full table goes to the console, the chat keeps the short
+            // summary below. The console hint is sent a frame later so it lands under that summary.
+            PrintMatchHelpTable(player!);
+            Server.NextFrame(() =>
+            {
+                if (IsPlayerValid(player))
+                    player!.PrintToChat($" {Localizer.ForPlayer(player, isAdmin ? "matchzy.help.fulllist.admin" : "matchzy.help.fulllist")}");
+            });
             if (isDryRun)
             {
                 player!.PrintToChat($"{chatPrefix} {H("matchzy.help.dryrun.title")}");
@@ -4367,6 +4581,17 @@ namespace MatchZy
         {
             "rcon_password",
             "matchzy_everyone_is_admin",
+            // Server integrity, identity and log files: the server owner's, never a match's.
+            "sv_cheats", "sv_rcon_whitelist_address", "sv_setsteamaccount", "hostport", "ip", "sv_lan",
+            "con_logfile", "sv_logfile", "sv_logsdir", "sv_log_onefile", "log",
+            // MatchZy settings about what is kept on disk and what runs outside a match. Not
+            // matchzy_kick_when_no_match_loaded and matchzy_whitelist_enabled_default: panels set
+            // them per match so that only the match's players can be on the server, and refusing
+            // them (1.0.26) let anyone stay and watch.
+            "matchzy_demo_keep_days", "matchzy_backup_keep_days",
+            "matchzy_auto_recover", "matchzy_auto_recover_max_age", "matchzy_raw_backup_restore",
+            "matchzy_practice_debug_log", "matchzy_ready_test_bots",
+            "matchzy_map_console_command_enabled", "matchzy_asay_console_enabled",
         };
 
         // MatchZy / Get5 settings implemented as console commands that only change a setting. Commands
@@ -4571,6 +4796,9 @@ namespace MatchZy
                 }
                 Server.ExecuteCommand($"{key} \"{value}\"");
             }
+            // After the whole block: a URL moved to another host must not get the server's own
+            // header / auth value (see RemoteLogConfig.cs).
+            DropInheritedCredentialsForRedirectedUrls();
         }
 
         private Dictionary<string, (Func<string> Get, Action<string> Set)>? _pluginSettingAccessors;
@@ -4618,6 +4846,7 @@ namespace MatchZy
                     ["matchzy_remote_backup_url"] = Str(() => backupUploadURL, v => backupUploadURL = v),
                     ["matchzy_remote_backup_header_key"] = Str(() => backupUploadHeaderKey, v => backupUploadHeaderKey = v),
                     ["matchzy_remote_backup_header_value"] = Str(() => backupUploadHeaderValue, v => backupUploadHeaderValue = v),
+                    ["matchzy_remote_backup_content_type"] = Str(() => remoteBackupContentType.Value, v => remoteBackupContentType.Value = v),
                     // Console-command aliases of FakeConVar settings (ReadyTime.cs, TechPauseGet5.cs).
                     ["matchzy_time_to_start"] = Int(() => forfeitReadyTimeout.Value, v => forfeitReadyTimeout.Value = Math.Max(0, v)),
                     ["matchzy_time_to_start_veto"] = Int(() => forfeitVetoReadyTimeout.Value, v => forfeitVetoReadyTimeout.Value = Math.Max(-1, v)),
@@ -4816,6 +5045,36 @@ namespace MatchZy
         // Last "no player stats" reason logged, so it is logged once per match, map and reason.
         private string lastNoStatsLogKey = "";
 
+        /// <summary>
+        /// Diagnostic, at the end of a map: the kills column of the database comes from the engine's
+        /// scoreboard counter, the events and the demo from player_death. Logs every player whose two
+        /// counts differ, with the team kills and suicides counted from player_death, to tell an
+        /// engine deduction (a team kill or suicide taking a kill off the scoreboard) from a lost kill.
+        /// </summary>
+        private void LogKillCountDifferences()
+        {
+            try
+            {
+                foreach (CCSPlayerController player in StatsPlayers())
+                {
+                    if (player == null || !player.IsValid || player.ActionTrackingServices == null)
+                        continue;
+                    ulong key = player.IsBot ? BotStatsId(player.PlayerName) : player.SteamID;
+                    if (!advancedStats.TryGetValue(key, out var adv) || adv == null)
+                        continue;
+                    int engineKills = player.ActionTrackingServices.MatchStats.Kills;
+                    int eventKills = adv.WeaponKills.Values.Sum();
+                    if (engineKills == eventKills)
+                        continue;
+                    Log($"[KillCount] {player.PlayerName} ({key}) match {liveMatchId} map {matchConfig.CurrentMapNumber}: scoreboard kills {engineKills}, player_death enemy kills {eventKills}, team kills {adv.TeamKills}, suicides {adv.Suicides}");
+                }
+            }
+            catch (Exception e)
+            {
+                Log($"[KillCount] {e.Message}");
+            }
+        }
+
         public (Dictionary<ulong, Dictionary<string, object>>, List<StatsPlayer>, List<StatsPlayer>) GetPlayerStatsDict()
         {
             Dictionary<ulong, Dictionary<string, object>> playerStatsDictionary = new Dictionary<ulong, Dictionary<string, object>>();
@@ -4892,6 +5151,7 @@ namespace MatchZy
                     // (humans only; bots report 0 for these).
                     // Advanced stats are keyed by steamid64 (BotStatsId for a bot, whose SteamID is 0).
                     advancedStats.TryGetValue(steamid64, out var adv);
+                    double kastPercent = adv?.KastPercentage ?? 0;
                     PlayerStats playerStatsInstance = new()
                     {
                         Kills = playerStats.Kills,
@@ -4905,6 +5165,10 @@ namespace MatchZy
                         EnemiesFlashed = playerStats.EnemiesFlashed,
                         FriendliesFlashed = adv?.FriendliesFlashed ?? 0,
                         KnifeKills = adv?.KnifeKills ?? 0,
+                        AwpKills = adv?.WeaponKills.GetValueOrDefault(WeaponKillLogic.Awp) ?? 0,
+                        // A copy: the event is serialized after this method returns.
+                        WeaponKills = adv != null ? new Dictionary<string, int>(adv.WeaponKills) : new Dictionary<string, int>(),
+                        WeaponTypeKills = WeaponKillLogic.TypeTotals(adv?.WeaponKills),
                         HeadshotKills = playerStats.HeadShotKills,
                         RoundsPlayed = roundsPlayed,
                         BombDefuses = adv?.BombDefuses ?? 0,
@@ -4928,6 +5192,30 @@ namespace MatchZy
                         Kast = adv?.KastRounds ?? 0,
                         Score = player.Score,
                         Mvps = player.MVPs,
+                        // The engine counts 1v1 and 1v2 itself (wins above come from it too).
+                        OneV1Attempts = playerStats.I1v1Count,
+                        OneV2Attempts = playerStats.I1v2Count,
+                        OneV3Attempts = adv?.Clutch1v3Attempts ?? 0,
+                        OneV4Attempts = adv?.Clutch1v4Attempts ?? 0,
+                        OneV5Attempts = adv?.Clutch1v5Attempts ?? 0,
+                        TradedDeaths = adv?.TradedDeaths ?? 0,
+                        RoundsSurvived = adv?.RoundsSurvived ?? 0,
+                        Adr = StatsMathLogic.Adr(playerStats.Damage, roundsPlayed),
+                        HsPercent = StatsMathLogic.Percent(playerStats.HeadShotKills, playerStats.Kills),
+                        KastPercent = Math.Round(kastPercent, 1),
+                        Rating = StatsMathLogic.Rating(playerStats.Kills, playerStats.Deaths, playerStats.Damage, kastPercent, playerStats.Enemy3Ks, playerStats.Enemy4Ks, playerStats.Enemy5Ks, roundsPlayed),
+                        ShotsFired = playerStats.ShotsFiredTotal,
+                        ShotsOnTarget = playerStats.ShotsOnTargetTotal,
+                        Accuracy = StatsMathLogic.Percent(playerStats.ShotsOnTargetTotal, playerStats.ShotsFiredTotal),
+                        HeDamage = adv?.HeDamage ?? 0,
+                        FireDamage = adv?.FireDamage ?? 0,
+                        EnemyBlindTime = Math.Round(adv?.EnemyBlindTime ?? 0, 1),
+                        GrenadesThrown = adv != null ? new Dictionary<string, int>(adv.GrenadesThrown) : new Dictionary<string, int>(),
+                        EquipmentValue = playerStats.EquipmentValue,
+                        MoneySaved = playerStats.MoneySaved,
+                        CashEarned = playerStats.CashEarned,
+                        KillReward = playerStats.KillReward,
+                        LiveTime = playerStats.LiveTime,
                     };
 
                     StatsPlayer statsPlayer = new()
@@ -4935,6 +5223,7 @@ namespace MatchZy
                         SteamId = steamid64.ToString(),
                         Name = player.PlayerName,
                         Stats = playerStatsInstance,
+                        IsBot = player.IsBot,
                     };
 
                     int ctTeamNum = reverseTeamSides["CT"] == matchzyTeam1 ? 1 : 2;
@@ -5040,6 +5329,8 @@ namespace MatchZy
 
         private void Log(string message)
         {
+            if (matchLoadLogCapture)
+                matchLoadLogTail = message;
             Console.WriteLine("[MatchZy] " + message);
         }
 
@@ -5449,6 +5740,38 @@ namespace MatchZy
             FlattenBodyRotationFrames(player, angle.Y, 6);
         }
 
+        // Practice bot placement that keeps the look direction. In CS:GO a teleport angle with
+        // pitch only moved the view; in CS2 Teleport writes the whole angle into the model
+        // transform, so a bot placed while its owner looks up or down tilts and clips into the
+        // floor. The body is therefore teleported with yaw only, and the pitch goes to the view
+        // alone through setang (the same split .botshoot uses for its aim). Deferred one frame so
+        // it lands after the teleport, and sent twice because a respawning bot can have its view
+        // reset once more by the spawn itself.
+        public static void TeleportBotUpright(CCSPlayerController? bot, Vector position, QAngle angle)
+        {
+            if (bot == null || !bot.IsValid || bot.PlayerPawn.Value == null)
+                return;
+            float yaw = angle.Y;
+            float pitch = Math.Clamp(angle.X, -89f, 89f);
+            TeleportUpright(bot, position, new QAngle(0, yaw, 0));
+            if (Math.Abs(pitch) < 0.5f)
+                return;
+            string setang = string.Create(CultureInfo.InvariantCulture, $"setang {pitch:R} {yaw:R} 0");
+            ApplyBotLookFrames(bot, setang, 2);
+        }
+
+        private static void ApplyBotLookFrames(CCSPlayerController bot, string setang, int frames)
+        {
+            Server.NextFrame(() =>
+            {
+                if (!bot.IsValid || !bot.IsBot || !bot.PawnIsAlive || bot.PlayerPawn.Value == null)
+                    return;
+                bot.ExecuteClientCommandFromServer(setang);
+                if (frames > 1)
+                    ApplyBotLookFrames(bot, setang, frames - 1);
+            });
+        }
+
         // Server-side weapon switch by classname. CS2's `use weapon_x` / `slotN`
         // console commands do NOT switch when issued via ExecuteClientCommand on
         // this build, so we set the active-weapon handle directly (same mechanism
@@ -5522,8 +5845,29 @@ namespace MatchZy
             // to put a restored grenade in hand so a later manual throw animates from the
             // proper deploy state (subType 0 / a pointer switch releases mid-windup).
             var wsHandle = ws.Handle;
-            VirtualFunction.CreateVoid<IntPtr, IntPtr, int>(wsHandle, offset)(wsHandle, matched.Value.Handle, subType);
+            SelectItemVFunc(wsHandle, offset)(wsHandle, matched.Value.Handle, subType);
             return true;
+        }
+
+        // VirtualFunction.Create* builds a new native function object on every call. The slot resolves
+        // to the same function for every object of a class, so one is kept per (vtable, slot).
+        private static readonly Dictionary<(IntPtr VTable, int Offset), Action<IntPtr, IntPtr, int>> _selectItemVFuncs = new();
+        private static readonly Dictionary<(IntPtr VTable, int Offset), Action<IntPtr>> _voidThisVFuncs = new();
+
+        private static Action<IntPtr, IntPtr, int> SelectItemVFunc(IntPtr obj, int offset)
+        {
+            var key = (System.Runtime.InteropServices.Marshal.ReadIntPtr(obj), offset);
+            if (!_selectItemVFuncs.TryGetValue(key, out var fn))
+                _selectItemVFuncs[key] = fn = VirtualFunction.CreateVoid<IntPtr, IntPtr, int>(obj, offset);
+            return fn;
+        }
+
+        private static Action<IntPtr> VoidThisVFunc(IntPtr obj, int offset)
+        {
+            var key = (System.Runtime.InteropServices.Marshal.ReadIntPtr(obj), offset);
+            if (!_voidThisVFuncs.TryGetValue(key, out var fn))
+                _voidThisVFuncs[key] = fn = VirtualFunction.CreateVoid<IntPtr>(obj, offset);
+            return fn;
         }
 
         // Remove every weapon of the given classname from the player's inventory.
@@ -5904,7 +6248,8 @@ namespace MatchZy
         /// </summary>
         private void PlaceMatchPlayerAfterConnect(CCSPlayerController player)
         {
-            if (!isMatchSetup || matchStarted || !IsTeamWhitelistConfigured())
+            // Until the match is live: the ready phase, the knife round and its side selection.
+            if (!isMatchSetup || isMatchLive || !IsTeamWhitelistConfigured())
                 return;
             int? userId = player.UserId;
             foreach (float delay in new[] { 0.5f, 3.0f })
@@ -5913,7 +6258,7 @@ namespace MatchZy
                 {
                     try
                     {
-                        if (!isMatchSetup || matchStarted || isVeto || !IsTeamWhitelistConfigured())
+                        if (!isMatchSetup || isMatchLive || isVeto || !IsTeamWhitelistConfigured())
                             return;
                         if (player == null || !player.IsValid || player.UserId != userId || player.Connected != PlayerConnectedState.Connected)
                             return;

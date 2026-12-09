@@ -42,6 +42,9 @@ public partial class MatchZy
             {
                 if (!matchModeOnly || pendingMatchLoadJson != null)
                     return;
+                // A loaded match without rosters leaves nobody out.
+                if (isMatchSetup && !IsTeamWhitelistConfigured())
+                    return;
                 foreach (int userId in letInWhilePending)
                 {
                     var player = Utilities.GetPlayerFromUserid(userId);
@@ -89,7 +92,12 @@ public partial class MatchZy
             // to manage the server. During plain match setup (convar off) a non-roster player
             // is left connected but untracked; team locking is enforced by the jointeam
             // listener and the EventPlayerTeam handler.
-            if (isMatchSetup || matchModeOnly)
+            // A loaded match without any roster (.matchsetup: both teams have an empty player list)
+            // has nobody to leave out. GetPlayerTeam returns None for everyone there, which used to
+            // keep every player out of playerData: the ready counters stayed at CT 0 / T 0, .ready
+            // never started the match, the veto found no captains, and with
+            // matchzy_kick_when_no_match_loaded every non-admin was kicked.
+            if (isMatchSetup ? IsTeamWhitelistConfigured() : matchModeOnly)
             {
                 CsTeam team = GetPlayerTeam(player);
                 if (team == CsTeam.None)
@@ -154,6 +162,10 @@ public partial class MatchZy
             if (readyAvailable && !matchStarted && !IsJoinReadyMode())
                 AddTimer(Math.Max(1, afterReadyDelay), () => CheckLiveRequired(), CounterStrikeSharp.API.Modules.Timers.TimerFlags.STOP_ON_MAPCHANGE);
 
+            // The admin's mode line below already names .ma and .mhelp; the later admin hint is
+            // then skipped so an admin gets one line instead of two.
+            bool adminModeLineShown = false;
+
             // First player connection handling
             if (GetRealPlayersCount() == 1)
             {
@@ -194,6 +206,7 @@ public partial class MatchZy
                         {
                             PrintToPlayerChat(player, Localizer.ForPlayer(player, "matchzy.eh.adminscrim"));
                         }
+                        adminModeLineShown = true;
                     }
                 }
                 else if (isPractice && !readyAvailable && IsPlayerAdmin(player, "", "@css/map", "@custom/prac"))
@@ -225,7 +238,7 @@ public partial class MatchZy
             // Admins only. Delayed so it lands after the join/connect chat spam; re-validate.
             AddTimer(4.0f, () =>
             {
-                if (!IsHumanPlayerValid(player))
+                if (adminModeLineShown || !IsHumanPlayerValid(player))
                     return;
                 if (IsMatchLoadedOrPending() && loadedMatchHideModeHints.Value)
                     return;
@@ -286,6 +299,7 @@ public partial class MatchZy
                 return HookResult.Continue;
 
             int userId = player.UserId.Value;
+            ForgetFinderPlayer(player.Slot);
 
             if (player.IsHLTV)
             {
@@ -421,6 +435,9 @@ public partial class MatchZy
     {
         try
         {
+            // A map was played to its end here (also without a loaded match): the next match on
+            // this map reloads it. Cleared on map start.
+            mapReloadRequired = true;
             HandleMatchEnd();
             // isKnifeRequired is set explicitly by SetMapSides() / ResetMatch() - never toggle blindly
             return HookResult.Continue;
@@ -570,6 +587,8 @@ public partial class MatchZy
         {
             // A new round has no planted bomb: the cached site must not leak into this round.
             plantedBombSite = null;
+            // The engine swapped the teams in the restart that started this round.
+            teamSidesAheadOfEngine = false;
             // "Game commencing": a match that went live with an empty team (players joined later,
             // e.g. bots added after .start, or everyone coaching from Spectator) is put back into
             // warmup by the engine when the first player joins that team. A live match is never in
@@ -687,6 +706,7 @@ public partial class MatchZy
                 return;
             if (!Constants.ProjectileTypeMap.ContainsKey(entity.Entity.DesignerName))
                 return;
+            int spawnTick = Server.TickCount;
 
             Server.NextFrame(() =>
             {
@@ -730,6 +750,10 @@ public partial class MatchZy
                     }
                     Vector angularVelocity = new(projectile.AngVelocity.X, projectile.AngVelocity.Y, projectile.AngVelocity.Z);
                     string nadeType = Constants.ProjectileTypeMap[entity.Entity.DesignerName];
+                    // .savelast: what kind of throw this was and where it started.
+                    OnThrowWatchThrow(player, nadeType);
+                    if (finderArmed.Count > 0)
+                        OnFinderPlayerThrow(player, projectile, nadeType);
 
                     float duckAmount = 0.0f;
                     if (player.PlayerPawn.Value.MovementServices != null && player.PlayerPawn.Value.MovementServices.Handle != IntPtr.Zero)
@@ -743,6 +767,8 @@ public partial class MatchZy
                     uint projIndex = projectile.Index;
                     // .follownade: the camera follows this grenade (opt-in, practice only).
                     TryStartNadeFollow(player, projectile);
+                    // .nadespeed: slow motion while this grenade flies.
+                    OnNadeSpeedThrow(projectile);
 
                     lastGrenadeThrownTime[(int)projIndex] = DateTime.Now;
                     if (nadeType == "smoke")

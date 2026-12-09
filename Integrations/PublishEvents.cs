@@ -9,7 +9,7 @@ namespace MatchZy
         // Single HttpClient instance - avoids socket exhaustion from per-request allocation.
         // HttpClient is thread-safe and designed to be long-lived. 60 s: a slow receiver (e.g. a
         // panel writing a big map_result) timed out at 10 s and the event was lost.
-        private static readonly HttpClient _sharedHttpClient = new() { Timeout = TimeSpan.FromSeconds(60) };
+        private static readonly HttpClient _sharedHttpClient = new() { Timeout = TimeSpan.FromSeconds(60), MaxResponseContentBufferSize = 16 * 1024 * 1024 };
 
         // Where an event goes, taken when the event is created. Events sent after the match was
         // reset (series_end, match_cancelled) must still reach that match's URL, not the next one's.
@@ -30,12 +30,41 @@ namespace MatchZy
             System.Threading.Channels.Channel.CreateUnbounded<QueuedEvent>(new System.Threading.Channels.UnboundedChannelOptions { SingleReader = true });
         private int _eventSenderStarted;
 
+        // The queue itself has no bound, and the failure backoff below only helps against a receiver
+        // that fails: one that answers slowly but successfully lets live events pile up for as long
+        // as the match runs. Past this many waiting events the high-volume live ones are dropped at
+        // the door; match events are always queued.
+        private const int MaxQueuedEventsBeforeLiveDrop = 2000;
+        // Events written and not yet taken by the sender. Counted here because the channel cannot
+        // say: an unbounded single-reader channel throws NotSupportedException from Reader.Count.
+        private int _eventQueueDepth;
+        private int _liveEventsDroppedQueueFull;
+        // Last line of defence for memory: a receiver that is down for hours while match events
+        // keep coming. Past this many waiting events only the ones a panel needs for a result
+        // (DeliveryLoggedEvents) are still queued.
+        private const int MaxQueuedEvents = 10000;
+        private int _eventsDroppedQueueFull;
+
         private Task EnqueueEvent(MatchZyEvent @event, RemoteLogTarget target, long matchId)
         {
             var sent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            if (System.Threading.Volatile.Read(ref _eventQueueDepth) >= MaxQueuedEventsBeforeLiveDrop && IsHighVolumeLiveEvent(@event))
+            {
+                System.Threading.Interlocked.Increment(ref _liveEventsDroppedQueueFull);
+                sent.TrySetResult();
+                return sent.Task;
+            }
+            if (System.Threading.Volatile.Read(ref _eventQueueDepth) >= MaxQueuedEvents && !DeliveryLoggedEvents.Contains(@event.EventName))
+            {
+                System.Threading.Interlocked.Increment(ref _eventsDroppedQueueFull);
+                sent.TrySetResult();
+                return sent.Task;
+            }
             if (System.Threading.Interlocked.Exchange(ref _eventSenderStarted, 1) == 0)
                 Task.Run(RunEventSenderAsync);
-            if (!_eventQueue.Writer.TryWrite(new QueuedEvent(@event, target, matchId, sent)))
+            if (_eventQueue.Writer.TryWrite(new QueuedEvent(@event, target, matchId, sent)))
+                System.Threading.Interlocked.Increment(ref _eventQueueDepth);
+            else
                 sent.TrySetResult(); // queue closed (plugin unloading): drop
             return sent.Task;
         }
@@ -88,7 +117,9 @@ namespace MatchZy
             bool live = name.EndsWith("LiveEvent", StringComparison.Ordinal) || name.StartsWith("Get5", StringComparison.Ordinal);
             // Pauses, connects, disconnects and round starts (G5API cleans up a restore on round_start) must arrive.
             return live && e is not MatchPausedLiveEvent && e is not MatchUnpausedLiveEvent && e is not Get5MatchPauseEvent
-                && e is not Get5PlayerConnectEvent && e is not Get5PlayerDisconnectEvent && e is not RoundStartLiveEvent;
+                && e is not Get5PlayerConnectEvent && e is not Get5PlayerDisconnectEvent && e is not RoundStartLiveEvent
+                // One per round, and the only place the per-round player stats are sent.
+                && e is not RoundStatsLiveEvent;
         }
 
         private async Task RunEventSenderAsync()
@@ -98,8 +129,15 @@ namespace MatchZy
             {
                 await foreach (var item in _eventQueue.Reader.ReadAllAsync(token).ConfigureAwait(false))
                 {
+                    System.Threading.Interlocked.Decrement(ref _eventQueueDepth);
                     try
                     {
+                        int queueFullDrops = System.Threading.Interlocked.Exchange(ref _liveEventsDroppedQueueFull, 0);
+                        if (queueFullDrops > 0)
+                            Log($"[SendEventAsync] Remote log is too slow: {queueFullDrops} live event(s) dropped with {MaxQueuedEventsBeforeLiveDrop}+ events waiting (match events are still sent).");
+                        int hardCapDrops = System.Threading.Interlocked.Exchange(ref _eventsDroppedQueueFull, 0);
+                        if (hardCapDrops > 0)
+                            Log($"[SendEventAsync] Remote log is not keeping up: {hardCapDrops} event(s) dropped with {MaxQueuedEvents}+ events waiting (result events are still sent).");
                         bool live = IsHighVolumeLiveEvent(item.Event);
                         if (live && DateTime.UtcNow < _dropLiveEventsUntil)
                         {

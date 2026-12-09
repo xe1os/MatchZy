@@ -2,95 +2,211 @@
 
 A short summary of each release. The [full changelog](changelog.md) has the details and background for every change.
 
-## 1.0.26 <small>November 15, 2026</small>
+## 1.0.32 <small>December 9, 2026</small>
 
-- **New:** (Beta) Spectator coach with `matchzy_coaching_mode 3`: no body, first person on the own team, radar with only the own team and spotted enemies, teammates outlined through walls, no enemy ghosting. See [Coaching](guides/coaching.md#spectator-coach-beta-matchzy_coaching_mode-3).
-- **New:** Grenade follow camera in practice: a throw from a lineup spot is followed by the camera and shows where it lands; jump to come back. `.follownade` sets lineup spots / every throw / off.
-- **New:** Lineup trainer: `.shownades` spots get a glowing figure; near a spot you see the aim targets on the wall, and on the spot a hint box with the keys ("Left Click + Jump").
-- **New:** Players can vote all chat off with `.mute` (`matchzy_allchat_mute_votes`; `.nochat` with CS2-SimpleAdmin), so the teams can no longer write to each other; admins use `.allchat`.
-- **New:** `.spawns` toggles the practice spawn markers on and off.
-- **New:** Chat in Brazilian Portuguese and Turkish (`!lang pt-BR`, `!lang tr`).
-- **Changed:** Coaches can no longer take control of bots on their team.
-- **Changed:** `matchzy_demo_upload_url ""` and `matchzy_remote_backup_url ""` turn uploads off.
-- **Changed:** The release zip is 2.4 MB with 35 files (was 36 MB unpacked, 59 files): only the Linux and Windows files a server uses, and a slimmer SQLite. Windows servers also get the patched SQLite 3.50.2.
-    After updating you can delete the old `runtimes/` folder, `MatchZy.pdb` and `Microsoft.Extensions.*.dll` in the plugin folder.
-- **Fixed:** The bot quota no longer kicks CSTV when it removes bots (a lowered `bot_quota`, or `bot_quota_mode fill` and a player joining a team), so the demo is no longer split in two (`matchzy_cstv_kick_guard`).
-- **Fixed:** Practice `.bot` adds one bot instead of adding two and kicking one.
-- **Fixed:** A server crash when a coach got the bomb (two hand-offs removed the same C4 at once).
-- **Fixed:** `.uncoach` during freeze time no longer leaves an unkillable coach body in the round.
-- **Fixed:** `.matchsetup` with a veto and "Skip knife" gives team1 CT on every map, also the decider.
-- **Fixed:** A technical pause counts its time only while it is in effect, so a `.tech` early in a round is no longer used up without pausing.
-- **Fixed:** A BO2 veto from 3 maps plays both maps instead of stopping after map 1.
-- **Fixed:** A match loaded right after a series end is no longer reset by the old series' restart, and a second load no longer replaces a match that is still loading.
-- **Fixed:** A match whose first map cannot be loaded fails the load instead of reporting success.
-- **Fixed:** `min_spectators_to_ready` works again (spectators can `.ready`).
-- **Fixed:** `.match`, `.scrim` and `.hill` from practice start the chosen mode with its settings.
-- **Fixed:** `.skipveto`, `.start` and `.warmup` behave during a veto; `.rr` works in practice with "." as chat trigger; readying up by ping sends `player_ready`.
-- **Fixed:** The server no longer crashes at start when `matchzymaps.cfg` cannot be created.
-- **Fixed:** Coach bomb carrier: the C4 is no longer deleted.
-- **Fixed:** Forfeits, `.gg` and `get5_endmatch` write the final stats, CSV and stats JSON; match events are retried; `series_start` is no longer lost when the database was down at load.
-- **Fixed:** S3 demo uploads no longer overwrite one part with the next.
-- **Fixed:** MySQL stats with long team names or emoji player names; advanced stats with bots.
-- **Fixed:** Practice: leftover bots, bot settings and player settings after leaving practice or the server, stuck strat playback, broken save files.
-- **Fixed:** A match load whose map never loads no longer blocks the server (dropped after 2 minutes, 15 for workshop maps; panels get `match_cancelled` with reason `load_failed`), and recovery or a re-sent load no longer clash with it.
-- **Fixed:** Warmup-time round restores are no longer undone, and match result events are no longer sent twice after a slow receiver.
-- **Fixed:** `.help` in practice shows every command again: long lists continue on a new line instead of being cut off, and the list shown when practice starts is no longer pushed out of chat by server messages.
-- **Fixed:** In practice, E no longer opens the buy menu, so it always works on spawn markers and lineups. B still opens the buy menu.
-- **Fixed:** E on the spawn markers picks exactly the box or number under your crosshair.
-- **Fixed:** No more `matchzy.db-wal` and `matchzy.db-shm` files next to `matchzy.db`. They are removed on the next start, and `matchzy.db` alone is a complete backup.
-- **Fixed:** Stats no longer turn off after a plugin reload with "Unable to load shared library 'e_sqlite3'".
-- **Fixed:** The ready panel switches language right away after `!lang`.
-- **Fixed:** After practice, terrorists no longer spawn with the full practice grenade set and an AK-47.
-- **Fixed:** Switching the server from practice to another mode (retakes, deathmatch, prefire) without a map change no longer leaves players flying in noclip or respawning on death.
-- **Security:** A failed demo upload no longer logs the S3 signature details.
+!!! warning "Action needed"
+    - Servers that ran 1.0.31: your `config.cfg` has `matchzy_ready_short_start_loaded false`. Set it to `true` to get the automatic start of 4v5, 3v4 and similar matches.
 
-## 1.0.25 <small>November 13, 2026</small>
+- **Changed:** `matchzy_ready_short_start_loaded` is `true` by default: a 4v5 or 4v4 in a loaded match with listed players starts by itself after a countdown once everyone has typed `.ready`. An existing `config.cfg` keeps its value (`false` after 1.0.31).
+- **Changed:** The short start countdown no longer follows the `.forceready` settings. It starts a team that has at least half of `players_per_team` (rounded up) and more than half of the other side: 4v5, 3v4, 3v5 and 2v3 start, 2v4, 2v5 and 1v2 do not. `matchzy_ready_max_missing 1` limits it to one player short.
+- **Fixed:** A team that was ready with one player missing lost or tied the series on the ready time limit when the other team was not ready.
 
-- **New:** A match interrupted by a crash, restart or plugin reload comes back on its own (`matchzy_auto_recover`): MatchZy restores the newest round backup of that match with its rosters, team names, match id and score. Players on its roster are let in meanwhile instead of being kicked.
-- **New:** `.recover` / `matchzy_recover` brings back the interrupted match without a file name: its newest backup, or a round number.
-- **New:** Valve's `mp_backup_restore_load_file` goes through MatchZy's restore (`matchzy_raw_backup_restore`), so rosters, team names and the pause come back as well. A `.txt` round file without MatchZy's `.json` is rebuilt from the match's other backups.
-- **New:** A live round that never ends (one side all dead, or the timer at 0:00) is ended after a few seconds (`matchzy_round_watchdog`).
-- **New:** Players kicked at connect see why in the disconnect dialog, the server log has a `[ConnectGate]` line with the cause, and panels get a `player_kicked` event. Every disconnect is logged with the engine's reason.
-- **New:** `match_recovered` event when a match was brought back on its own.
-- **Changed:** `matchzy_loadbackup` also takes the `.txt` name, a name without extension, `latest` or a round number.
-- **Changed:** `.restore`, `.restorelast` and `.restorecurrent` without a live match list the backups on disk and how to load one, instead of doing nothing.
-- **Fixed:** A round restored from warmup (crash recovery or `.restore` twice) or during a technical pause no longer gets stuck with everyone dead and the timer at 0:00.
+## 1.0.31 <small>December 9, 2026</small>
 
-## 1.0.24 <small>November 10, 2026</small>
+- **New:** `matchzy_cfg_auto_update` (default `true`): after an update, changed and new defaults of the mode cfgs (`live.cfg`, `prac.cfg`, `warmup.cfg` ...) are carried into your own files. Only lines that still have the old default change; your file is kept as `<name>.cfg.bak`.
+- **New:** Practice: `.sharenades` (admins) moves every player's private lineups on the map to the shared group everyone sees; `.sharenades all` for all maps.
+- **New:** `matchzy_veto <team1|team2> <ban|pick|side> <map|ct|t>`: a panel can take veto steps over RCON.
+- **New:** Events: `round_end` and `map_result` player stats also carry `adr`, `rating`, `hs_percent`, `kast_percent`, clutch attempts, `traded_deaths`, `accuracy`, `he_damage`, `fire_damage`, `enemy_blind_time` and `grenades_thrown`.
+- **New:** Events: `round_stats` after every round with each player's kills, damage, trades and opening duel, the round's clutch and each side's buy type.
+- **New:** Events: `clutch_started`, `clutch_ended`, `bomb_begin_plant`, `bomb_begin_defuse` and `round_mvp`.
+- **New:** Events: `freezetime_end` carries equipment values and each side's buy type (`pistol`, `eco`, `force`, `full`).
+- **New:** Practice: `.nades` has a **Delete a lineup** entry that lists your own lineups and deletes the one you pick.
+- **New:** `matchzy_addcoach <steam64> <team1|team2>` (alias `get5_addcoach`) adds a coach to a team of the loaded match from the console or a panel. `matchzy_removeplayer` removes them again.
+- **New:** Practice: `matchzy_practice_grenade_preview_default` (default `false`): with `true`, the grenade preview camera is on for every player when practice starts. `.cam` / `.preview` / `.pip` still toggle it per player.
+- **New:** `matchzy_ready_short_start_loaded` (default `false`): with `true`, a 4v5 or 4v4 in a loaded match with listed players starts by itself. When a team is one player short and everyone on the server is ready, a 20 second countdown starts the match, without `.forceready` or an admin.
+- **New:** `get5_status` reports `round_time` (milliseconds since the freeze time ended) while the match is live. It was always `null`.
+- **New:** A mistyped chat command gets a "Did you mean .ready?" reply naming the closest command. New setting `matchzy_command_suggestions` (default `true`) turns it off.
+- **New:** Practice: `.delsmoke`, `.deletesmoke`, `.dellineup`, `.deletelineup` and `.delnades` do the same as `.delnade`.
+- **Changed:** Practice: saving a lineup also says how to delete it (`.delnade <name>`).
+- **Fixed:** Grenades thrown in a `.stratslot` take were not recorded, so the bot did not throw them. Record the slot again.
+- **Fixed:** `.stratslot` and `.strat` did nothing on upstream CounterStrikeSharp (an error in the server console instead of a reply).
+- **Fixed:** Practice: a new player could get the `.last` / `.back` throws, saved positions and `.timer` of a player who had left.
+- **Fixed:** Practice: a server crash while a lineup was being saved could empty `savednades.json`.
+- **Fixed:** `matchzy_validate_match` gave no reply for a `maplist` that is not a list.
+- **Fixed:** The two teams' map scores were swapped in `map_result` and `get5_status` when a map ended on a round that swaps sides.
+- **Changed:** Practice: lineup, bot position and spawn chat commands typed outside practice mode now say that practice mode is not active.
+- **Changed:** Practice: "not found" replies name the command that lists the names (`.listnades`, `.listbp`, `.liststrat`, `.liblist`).
+- **New:** `matchzy_loadbackup_url` (also `get5_loadbackup_url`): downloads a round backup from a panel and restores it. G5API uses it.
+- **New:** `get5_status` lists each team's `players` with their own `ready` state, and reports `matchzy_version`.
+- **Fixed:** G5API: round restore from the panel found no backups (`matchzy_listbackups` over RCON prints the file name first again), and a forfeit (`css_endmatch team1|team2`) now ends the series with that winner.
+- **Changed:** Events: `map_picked` for the decider map has `team` `none` instead of `team1`.
+- **Fixed:** Veto: the veto captain of a loaded match is the first player in the team's `players` list who is on the server (panels list the captain first), not the first one who connected. A team can also set `"captain": "<steamid64>"` in the match config.
+- **New:** `matchzy_remote_backup_content_type` (default `application/json`): set `application/octet-stream` so G5API stores the round backups.
+- **Changed:** Events (`get5` format): a cancelled match also sends `series_end` with no winner, before `match_cancelled`.
+- **New:** Events: `is_bot` on the players of `round_end` and `map_result`.
+- **New:** `get5_status` reports `last_match_load` (why a match config was not loaded), each player's `userid` and each team's `missing_players`.
+- **New:** `matchzy_kick <steam64> [reason]` for panels (console and RCON only).
+- **New:** `get5_status` shows the veto: pending step, maps left, picked maps, captains.
+- **New:** `veto_started` event; veto events name the captain and the `source` of the step.
+- **New:** Match config: `match_title` is shown in game.
+- **New:** Match config: team `series_score` continues a series with a fixed map list at that score.
+- **Changed:** Round backup uploads are retried up to three times.
+- **Fixed:** Practice: `.shownades` did not show your own lineups when another player had turned the marks on first (also right after `.savenade`). Players with the marks on now see each other's lineups.
 
-- **New:** Admin tickets (turn on with `matchzy_admin_call_enabled`): `.admin` writes to the match's ticket (seen by every player in the match), `.report` to a private one. A panel or ticket system gets every message as an event and answers with `matchzy_admin_reply` over RCON.
-- **New:** Loading a match warns in the console (and admins in chat) about roster mistakes that keep it from starting by itself, such as a team player also listed as a spectator.
-- **New:** `matchzy_validate_match` checks a match config (file or URL) without loading it.
-- **New:** `.pause` and `.tac` show an on-screen box like `.tech`: who paused and which teams typed `.unpause`, or the timeout's time left and timeouts left.
-- **New:** `matchzy_demo_live_only` records only live maps: no more demos of practice mode or an idle server from `tv_autorecord`.
-- **New:** Phase events `knife_round_started`, `knife_round_ended`, `halftime_started`, `side_swap` and `overtime_started`, plus `matchzy_test_event` to test the connection to a panel.
-- **New:** `matchzy_backup_keep_days` deletes old round backups.
-- **New:** Ready-up events `player_ready`, `player_unready`, `team_ready` and `all_players_ready`, plus `unpause_requested` and `demo_recording_start`.
-- **New:** A tactical timeout (`.tac`) is sent as `game_paused` with `pause_type` `tactical` when called, and `game_unpaused` when it ends.
-- **New:** A technical pause (`.tech`) shows an on-screen box with who called it, the time left, the technical pauses left and which teams have typed `.unpause`. `matchzy_pause_hud` sets it to a small text (`1`) or off (`0`).
-- **New:** `matchzy_demo_keep_days` deletes old demos (off by default).
-- **Changed:** `matchzy_ready_hint_style` defaults to `1` (the HTML ready-up panel) on new installs. Existing servers keep the value in their `config.cfg`.
-- **Changed:** The ready panel shows `Ready (min. 4): CT 2  T 1` and `3 joined (min. 4): 1 missing` instead of a bare `2/4`, and the missing-players line waits 30 seconds after a player joins before it shows.
-- **Changed:** The ready panel and chat name the registered players a team is still waiting for.
-- **Changed:** `.readycheck` in a loaded match shows per team who is missing by name and who has not typed `.ready`.
-- **Changed:** A match config without `players_per_team` takes the team size from the rosters (two rosters of 4 = 4v4), at most 5 in competitive.
-- **Fixed:** An engine pause MatchZy did not start no longer leaves a match paused after going live.
-- **Fixed:** In-game menus no longer flicker when the ready panel, the tech pause box or the practice timer is shown at the same time.
-- **Fixed:** Loading a match while practice mode or a dry run is running ends it like `.exitprac`. Practice settings such as free grenades no longer carry into the match.
-- **Fixed:** Players who join while practice mode is already running get the practice command list in chat.
-- **Fixed:** Players are placed on their correct team already in warmup, also after a map change, instead of being moved when the match starts.
-- **Fixed:** Players moved to their roster side when the match starts no longer die and miss the knife round or the first live round.
-- **Fixed:** Team names are on the correct sides after a round restore, also when team1 started as T or the restore goes back across halftime.
-- **Fixed:** A registered player who coaches with `.coach` no longer blocks the ready-up as a missing player (a 4v4 with one coach now starts).
-- **Fixed:** A team that typed `.ready` while waiting for a player now starts by itself once that player has joined, without anyone typing `.ready` again.
-- **Fixed:** Spectators and coaches cannot ready up and are no longer listed as not ready.
-- **Fixed:** A team's ready state in the get5 status (panels) follows the same rule that starts the match.
+## 1.0.30 <small>November 25, 2026</small>
 
-## 1.0.23 <small>November 5, 2026</small>
+- **Changed:** Practice: `.save` without a name numbers the lineup across all players and the shared library, so two players no longer both get `smoke1`.
+- **Fixed:** Practice: lineups saved with `matchzy_save_nades_as_global_enabled true` show up in `.shownades`, and `.libadd` finds them.
+- **Fixed:** Practice: `.libadd` no longer replaces another lineup of the same name in the shared library; the new one is added as `<name>_2`.
 
-- **Fixed:** Reconnecting during a live round no longer refunds the money spent that round. Players keep the money they left with.
+## 1.0.29 <small>November 25, 2026</small>
+
+- **New:** Player stats in the `round_end` and `map_result` events and the `_stats.json` file have `weapon_kills` (enemies killed per weapon), `weapon_type_kills` (per type: rifle, sniper, pistol and so on) and `awp_kills`.
+- **Changed:** A match that starts on the map the previous match ended on reloads that map first, so it always has a CSTV client for the demo.
+- **Fixed:** `get5_status` no longer swaps the two teams' map score, side and player count during halftime.
+- **Fixed:** `kills` in the database no longer ends up 1 lower than the `player_death` events: a kill in the second before round 1 starts is no longer sent or counted.
+- **Fixed:** Joining during halftime no longer fails with "team full", and `.coach t` / `.coach ct` during halftime picks the right team.
+- **Fixed:** A player who reconnects during the knife round or side selection is moved to their team's side.
+- **Fixed:** `get5_status` reports `post_game`, not `live`, from the end of a series until the match is reset.
+
+## 1.0.28 <small>November 23, 2026</small>
+
+- **Removed:** Inspect (F) no longer starts the grenade follow camera in practice; use `.follownade` to pick lineup spots, every throw or off.
 
 ## Older releases
+
+??? note "1.0.27 - November 22, 2026"
+
+    !!! warning "Action needed"
+        - On 1.0.26 with a panel that sets `matchzy_kick_when_no_match_loaded` in the match config: update. 1.0.26 ignored it, so people who are not in the match were not kicked.
+
+    - **Fixed:** A match config can set `matchzy_kick_when_no_match_loaded` and `matchzy_whitelist_enabled_default` again; 1.0.26 refused both.
+
+??? note "1.0.26 - November 22, 2026"
+
+    !!! warning "Action needed"
+        - Panels: if the server keeps its remote log, demo upload or backup header in config.cfg and your match config only sends a URL on another host, the header is no longer sent there. Send the header together with the URL in the match config's `cvars`.
+        - The ready time limit (`get5_time_to_start`, `matchzy_forfeit_ready_timeout`) now only applies before the first map of a series.
+        - A match config can no longer set `sv_cheats`, the log file cvars and a few owner-only MatchZy settings (not the kick and whitelist settings, see 1.0.27). Passwords and game settings still work.
+        - After updating, delete the old `runtimes/` folder in the plugin folder if it is still there.
+
+    - **New:** Lineups in practice: throw a grenade and type `.save`. It is saved with its type and how you threw it, and `.shownades` marks it with the grenade's model. Aim at a mark and press E to stand on the spot; a ring shows where to aim and turns green when the crosshair is in it.
+    - **New:** `.train` takes you through your saved lineups one by one and judges each throw; hold E on a mark to rename or delete it.
+    - **New:** Grenade follow camera in practice: a throw from a lineup spot is followed by the camera and shows where it lands; jump to come back. `.follownade` sets lineup spots / every throw / off.
+    - **New:** (Beta) Spectator coach with `matchzy_coaching_mode 3`: no body, first person on the own team, radar with only the own team and spotted enemies, teammates outlined through walls, no enemy ghosting. See [Coaching](guides/coaching.md#spectator-coach-beta-matchzy_coaching_mode-3).
+    - **New:** (Beta) Grenade finder: `.draw` a box where a grenade should land, `.find` works out lineups that land in it from where you are.
+    - **New:** Ready up with the use key (E) during the ready phase (`matchzy_ready_use_key true`, off by default). `.ready` still works.
+    - **New:** A pug with fewer than 10 players (3v3, 4v4, 4v5) starts by itself 20 seconds after everyone is ready, and so does a `.matchsetup` match with uneven sides (`matchzy_ready_short_start_delay`). `.unready` stops the countdown.
+    - **New:** Players can vote all chat off with `.mute` (`matchzy_allchat_mute_votes`; `.nochat` with CS2-SimpleAdmin), so the teams can no longer write to each other; admins use `.allchat`.
+    - **Changed:** `matchzy_minimum_ready_required` defaults to 2 (was 10): a pug starts when two players are ready, at least one on each side. Existing config.cfg files keep their value.
+    - **New:** `.spawns` toggles the practice spawn markers on and off.
+    - **Changed:** `.replay` bots in practice move smoothly, aim like the recording and fire when you fired (`matchzy_replay_smooth`).
+    - **New:** Chat translations in Brazilian Portuguese and Turkish (`!lang pt-BR`, `!lang tr`).
+    - **Changed:** The round-end damage report uses the FACEIT layout (`To: [87 / 3 hits] From: [100 / 4 hits] - name (13 hp)`), sorted by damage dealt and in each player's language.
+    - **Changed:** Coaches can no longer take control of bots on their team.
+    - **Changed:** `matchzy_demo_upload_url ""` and `matchzy_remote_backup_url ""` turn uploads off.
+    - **Changed:** The release zip is 2.4 MB with 35 files (was 36 MB unpacked, 59 files): only the Linux and Windows files a server uses, and a slimmer SQLite. Windows servers also get the patched SQLite 3.50.2.
+        After updating you can delete the old `runtimes/` folder, `MatchZy.pdb` and `Microsoft.Extensions.*.dll` in the plugin folder.
+    - **Changed:** `.help` in practice shows a short list; `.help more` shows every command.
+    - **Changed:** The lineup trainer's aim target model and hint box are replaced by the aim rings (`matchzy_practice_aim_rings`).
+    - **Fixed:** A break between the maps of a series no longer forfeits it: the ready time limit (`get5_time_to_start`) only applies before the first map.
+    - **Fixed:** E no longer opens the buy menu while a MatchZy menu is open; B still does.
+    - **Fixed:** A `.matchsetup` BO3 keeps its teams between maps and after a side pick: the players on CT and T become the teams' player lists once everyone is ready.
+    - **Fixed:** `.skipveto` on a BO2 / BO3 no longer stops the series after its first map.
+    - **Security:** A match config can no longer send the server's own header or auth values to another host, uploaded round backups no longer hold them, and more cvars are refused from a match config (`sv_cheats`, log file and server identity cvars, owner-only MatchZy settings). Passwords and game settings still work.
+    - **Changed:** Practice: saved recordings, strategies, bot positions and bot spawn pools have a limit per map.
+    - **Security:** `get5_status` answers only the server console and admins (its reply holds the match config URL).
+    - **Fixed:** Practice: `.nadespeed` no longer leaves the server in slow motion after practice ends.
+    - **Fixed:** A `.matchsetup` (`.ma`) match counts its players: the ready panel no longer stays at CT 0 / T 0, `.ready` starts the match and the map veto finds its captains.
+    - **Fixed:** A `.matchsetup` match played 4v4 (or 3v3) starts when everyone is ready, instead of waiting for 5 players per side until an admin used `.forcestart`.
+    - **Fixed:** The bot quota no longer kicks CSTV when it removes bots (a lowered `bot_quota`, or `bot_quota_mode fill` and a player joining a team), so the demo is no longer split in two (`matchzy_cstv_kick_guard`).
+    - **Fixed:** Practice `.bot` adds one bot instead of adding two and kicking one.
+    - **Fixed:** A server crash when a coach got the bomb (two hand-offs removed the same C4 at once).
+    - **Fixed:** `.uncoach` during freeze time no longer leaves an unkillable coach body in the round.
+    - **Fixed:** `.matchsetup` with a veto and "Skip knife" gives team1 CT on every map, also the decider.
+    - **Fixed:** A technical pause counts its time only while it is in effect, so a `.tech` early in a round is no longer used up without pausing.
+    - **Fixed:** A BO2 veto from 3 maps plays both maps instead of stopping after map 1.
+    - **Fixed:** A match loaded right after a series end is no longer reset by the old series' restart, and a second load no longer replaces a match that is still loading.
+    - **Fixed:** A match whose first map cannot be loaded fails the load instead of reporting success.
+    - **Fixed:** `min_spectators_to_ready` works again (spectators can `.ready`).
+    - **Fixed:** `.match`, `.scrim` and `.hill` from practice start the chosen mode with its settings.
+    - **Fixed:** `.skipveto`, `.start` and `.warmup` behave during a veto; `.rr` works in practice with "." as chat trigger; readying up by ping sends `player_ready`.
+    - **Fixed:** The server no longer crashes at start when `matchzymaps.cfg` cannot be created.
+    - **Fixed:** Coach bomb carrier: the C4 is no longer deleted.
+    - **Fixed:** Forfeits, `.gg` and `get5_endmatch` write the final stats, CSV and stats JSON; match events are retried; `series_start` is no longer lost when the database was down at load.
+    - **Fixed:** S3 demo uploads no longer overwrite one part with the next.
+    - **Fixed:** MySQL stats with long team names or emoji player names; advanced stats with bots.
+    - **Fixed:** Practice: leftover bots, bot settings and player settings after leaving practice or the server, stuck strat playback, broken save files.
+    - **Fixed:** A match load whose map never loads no longer blocks the server (dropped after 2 minutes, 15 for workshop maps; panels get `match_cancelled` with reason `load_failed`), and recovery or a re-sent load no longer clash with it.
+    - **Fixed:** Warmup-time round restores are no longer undone, and match result events are no longer sent twice after a slow receiver.
+    - **Fixed:** `.help` in practice shows every command again: long lists continue on a new line instead of being cut off, and the list shown when practice starts is no longer pushed out of chat by server messages.
+    - **Fixed:** In practice, E no longer opens the buy menu, so it always works on spawn markers and lineups. B still opens the buy menu.
+    - **Fixed:** E on the spawn markers picks exactly the box or number under your crosshair.
+    - **Fixed:** No more `matchzy.db-wal` and `matchzy.db-shm` files next to `matchzy.db`. They are removed on the next start, and `matchzy.db` alone is a complete backup.
+    - **Fixed:** Stats no longer turn off after a plugin reload with "Unable to load shared library 'e_sqlite3'".
+    - **Fixed:** The ready panel switches language right away after `!lang`.
+    - **Fixed:** After practice, terrorists no longer spawn with the full practice grenade set and an AK-47.
+    - **Fixed:** Switching the server from practice to another mode (retakes, deathmatch, prefire) without a map change no longer leaves players flying in noclip or respawning on death.
+    - **Fixed:** A lineup spot inside a kerb or a wall no longer leaves you stuck after the teleport.
+    - **Fixed:** Practice: `.boost` bots no longer respawn tilted, and you stay upright when lifted onto the bot.
+    - **Fixed:** Practice: a placed bot looks up or down the way you did when you placed it, and stays upright.
+    - **Changed:** Practice: a killed bot respawns right away instead of after the death animation.
+    - **Changed:** Practice: `.bot` can add more than five bots per side.
+    - **Changed:** Practice: the grenade preview camera starts off; turn it on with `.cam`, `.preview` or `.pip`.
+    - **Changed:** Practice: `.spawns` boxes face the spawn's direction; no chat line when toggled.
+    - **Changed:** Practice: xray is on when practice starts (T red, CT blue); `.xray` turns it off.
+    - **New:** Practice: `.jump` (bot at your aim jumps), `.bhop` (auto bunnyhop) and `.r` (respawn yourself).
+    - **Changed:** `.help` prints a tidy command table to the console in every mode.
+    - **Changed:** `.mhelp` prints the admin commands as the same console table, and the admin chat hints on joining are one short line.
+    - **Fixed:** Practice: the console now says at practice start when a grenade rethrow signature did not resolve (`.rt` / `.throw` grenades that bounce and never detonate).
+    - **Security:** A failed demo upload no longer logs the S3 signature details.
+
+??? note "1.0.25 - November 13, 2026"
+
+    - **New:** A match interrupted by a crash, restart or plugin reload comes back on its own (`matchzy_auto_recover`): MatchZy restores the newest round backup of that match with its rosters, team names, match id and score. Players on its roster are let in meanwhile instead of being kicked.
+    - **New:** `.recover` / `matchzy_recover` brings back the interrupted match without a file name: its newest backup, or a round number.
+    - **New:** Valve's `mp_backup_restore_load_file` goes through MatchZy's restore (`matchzy_raw_backup_restore`), so rosters, team names and the pause come back as well. A `.txt` round file without MatchZy's `.json` is rebuilt from the match's other backups.
+    - **New:** A live round that never ends (one side all dead, or the timer at 0:00) is ended after a few seconds (`matchzy_round_watchdog`).
+    - **New:** Players kicked at connect see why in the disconnect dialog, the server log has a `[ConnectGate]` line with the cause, and panels get a `player_kicked` event. Every disconnect is logged with the engine's reason.
+    - **New:** `match_recovered` event when a match was brought back on its own.
+    - **Changed:** `matchzy_loadbackup` also takes the `.txt` name, a name without extension, `latest` or a round number.
+    - **Changed:** `.restore`, `.restorelast` and `.restorecurrent` without a live match list the backups on disk and how to load one, instead of doing nothing.
+    - **Fixed:** A round restored from warmup (crash recovery or `.restore` twice) or during a technical pause no longer gets stuck with everyone dead and the timer at 0:00.
+
+??? note "1.0.24 - November 10, 2026"
+
+    - **New:** Admin tickets (turn on with `matchzy_admin_call_enabled`): `.admin` writes to the match's ticket (seen by every player in the match), `.report` to a private one. A panel or ticket system gets every message as an event and answers with `matchzy_admin_reply` over RCON.
+    - **New:** Loading a match warns in the console (and admins in chat) about roster mistakes that keep it from starting by itself, such as a team player also listed as a spectator.
+    - **New:** `matchzy_validate_match` checks a match config (file or URL) without loading it.
+    - **New:** `.pause` and `.tac` show an on-screen box like `.tech`: who paused and which teams typed `.unpause`, or the timeout's time left and timeouts left.
+    - **New:** `matchzy_demo_live_only` records only live maps: no more demos of practice mode or an idle server from `tv_autorecord`.
+    - **New:** Phase events `knife_round_started`, `knife_round_ended`, `halftime_started`, `side_swap` and `overtime_started`, plus `matchzy_test_event` to test the connection to a panel.
+    - **New:** `matchzy_backup_keep_days` deletes old round backups.
+    - **New:** Ready-up events `player_ready`, `player_unready`, `team_ready` and `all_players_ready`, plus `unpause_requested` and `demo_recording_start`.
+    - **New:** A tactical timeout (`.tac`) is sent as `game_paused` with `pause_type` `tactical` when called, and `game_unpaused` when it ends.
+    - **New:** A technical pause (`.tech`) shows an on-screen box with who called it, the time left, the technical pauses left and which teams have typed `.unpause`. `matchzy_pause_hud` sets it to a small text (`1`) or off (`0`).
+    - **New:** `matchzy_demo_keep_days` deletes old demos (off by default).
+    - **Changed:** `matchzy_ready_hint_style` defaults to `1` (the HTML ready-up panel) on new installs. Existing servers keep the value in their `config.cfg`.
+    - **Changed:** The ready panel shows `Ready (min. 4): CT 2  T 1` and `3 joined (min. 4): 1 missing` instead of a bare `2/4`, and the missing-players line waits 30 seconds after a player joins before it shows.
+    - **Changed:** The ready panel and chat name the registered players a team is still waiting for.
+    - **Changed:** `.readycheck` in a loaded match shows per team who is missing by name and who has not typed `.ready`.
+    - **Changed:** A match config without `players_per_team` takes the team size from the rosters (two rosters of 4 = 4v4), at most 5 in competitive.
+    - **Fixed:** An engine pause MatchZy did not start no longer leaves a match paused after going live.
+    - **Fixed:** In-game menus no longer flicker when the ready panel, the tech pause box or the practice timer is shown at the same time.
+    - **Fixed:** Loading a match while practice mode or a dry run is running ends it like `.exitprac`. Practice settings such as free grenades no longer carry into the match.
+    - **Fixed:** Players who join while practice mode is already running get the practice command list in chat.
+    - **Fixed:** Players are placed on their correct team already in warmup, also after a map change, instead of being moved when the match starts.
+    - **Fixed:** Players moved to their roster side when the match starts no longer die and miss the knife round or the first live round.
+    - **Fixed:** Team names are on the correct sides after a round restore, also when team1 started as T or the restore goes back across halftime.
+    - **Fixed:** A registered player who coaches with `.coach` no longer blocks the ready-up as a missing player (a 4v4 with one coach now starts).
+    - **Fixed:** A team that typed `.ready` while waiting for a player now starts by itself once that player has joined, without anyone typing `.ready` again.
+    - **Fixed:** Spectators and coaches cannot ready up and are no longer listed as not ready.
+    - **Fixed:** A team's ready state in the get5 status (panels) follows the same rule that starts the match.
+
+
+??? note "1.0.23 - November 5, 2026"
+
+    - **Fixed:** Reconnecting during a live round no longer refunds the money spent that round. Players keep the money they left with.
 
 ??? note "1.0.22 - November 5, 2026"
 

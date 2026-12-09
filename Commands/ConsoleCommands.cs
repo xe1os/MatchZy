@@ -468,6 +468,13 @@ namespace MatchZy
             if (player == null)
                 return;
 
+            // Practice has no ready phase and no pause: .r respawns the player.
+            if (isPractice)
+            {
+                RespawnSelfInPractice(player);
+                return;
+            }
+
             // If match is live and paused, treat as unpause command
             if ((isMatchLive || isKnifeRound) && isPaused)
             {
@@ -867,6 +874,16 @@ namespace MatchZy
         [ConsoleCommand("css_exitscrim", "Ends and resets match")]
         public void OnStopMatchCommand(CCSPlayerController? player, CommandInfo? command)
         {
+            // "css_endmatch team1|team2" (what G5API sends for a forfeit) names the winner: same as
+            // get5_endmatch <team>. Without it the match was cancelled with no winner and no
+            // map_result / series_end. The handler does its own admin check.
+            string stopWinnerArg = command != null && command.ArgCount >= 2 ? command.ArgByIndex(1).Trim().ToLowerInvariant() : "";
+            if (stopWinnerArg == "team1" || stopWinnerArg == "team2")
+            {
+                OnEndMatchCommand(player, command);
+                return;
+            }
+
             if (IsPlayerAdmin(player, "css_endmatch", "@css/config"))
             {
                 // Block end/reset during endscreen/post-game to avoid instability
@@ -1391,7 +1408,8 @@ namespace MatchZy
         [ConsoleCommand("css_matchzyhelp", "Triggers provided command on the server")]
         public void OnHelpCommand(CCSPlayerController? player, CommandInfo? command)
         {
-            SendAvailableCommandsMessage(player);
+            // "css_help more" (chat ".help more" comes in through the chat dispatch).
+            SendAvailableCommandsMessage(player, full: command != null && command.ArgCount > 1);
         }
 
         [ConsoleCommand("css_mhelp", "Shows all available commands for each mode (admin only)")]

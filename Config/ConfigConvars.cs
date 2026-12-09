@@ -10,9 +10,17 @@ namespace MatchZy
 {
     public partial class MatchZy
     {
+        public FakeConVar<bool> practiceAimLock = new("matchzy_practice_aim_lock", "Practice lineups: with the pin pulled on the spot of a loaded lineup, an aim that is within one degree of the saved aim is put back on it exactly, so a small nudge of the mouse does not spoil the throw. Default: true", true);
+        public FakeConVar<bool> practiceAimRings = new("matchzy_practice_aim_rings", "Practice lineups: a player standing on a saved lineup spot sees a ring for each lineup thrown from there, where it is aimed (red, green when the crosshair is in it). Only that player sees them. Default: true", true);
+        public FakeConVar<bool> practiceAutoShowLineups = new("matchzy_practice_autoshow_lineups", "Practice lineups: show a player's saved lineup marks as soon as they are in practice mode, without .shownades. Default: false", false);
+        public FakeConVar<bool> practiceFinderEnabled = new("matchzy_practice_finder_enabled", "Practice lineups: allow .draw and .find (draw a landing box, let the server work out lineups that land in it). Default: true", true);
+        public FakeConVar<bool> practiceDebugLog = new("matchzy_practice_debug_log", "Practice lineups: write a debug log of throws, verdicts and searches to <plugin>/calib/finder.log. For fault finding only. Default: false", false);
+
         public FakeConVar<bool> cstvKickGuard = new("matchzy_cstv_kick_guard", "Keep the bot quota from kicking the CSTV client: when CS2 trims bots (a lowered bot_quota, bot_quota_mode fill and a player joining a team) it kicks SourceTV first, which stops GOTV and splits the demo. Needs the KickBotFromTeam gamedata signature. Default: true", true);
         public FakeConVar<bool> demoLiveOnly = new("matchzy_demo_live_only", "Only live maps (match, scrim, hill) are recorded: MatchZy sets tv_autorecord 0 and stops any GOTV recording that runs outside a live map (CS2's tv_autorecord records every map from load, also practice and an idle server for hours). MatchZy's own match demos are not affected. false = tv_autorecord is left as the server sets it. Default: false", false);
         public FakeConVar<bool> statsIncludeBots = new("matchzy_stats_include_bots", "Whether bots on CT/T get player stats (database, CSV and stats events). Bots have no SteamID, so each is recorded under a stable id of 90000000000000000 plus a hash of its name. Default: false", false);
+
+        public FakeConVar<string> remoteBackupContentType = new("matchzy_remote_backup_content_type", "Content-Type of the round backups sent to matchzy_remote_backup_url. \"application/json\" or \"application/octet-stream\" (what G5API accepts); the body is the same JSON either way. Default: application/json", "application/json");
 
         public FakeConVar<string> eventsFormat = new("matchzy_events_format", "Format of the live events sent to matchzy_remote_log_url (player_death, bomb_planted, player_hurt, ...). \"get5\" follows Get5's event schema (nested player/weapon objects, round_time), \"legacy\" is the flat format of 0.8.94 and older. Default: get5", "get5");
 
@@ -25,6 +33,10 @@ namespace MatchZy
         public FakeConVar<float> botJiggleRange = new("matchzy_botjiggle_range", "Practice .botjiggle: how far (units) bots strafe side-to-side. Default: 30", 30.0f);
 
         public FakeConVar<string> lineupTargetAngles = new("matchzy_lineup_target_angles", "Extra rotation (pitch yaw roll) added to the lineup trainer's aim target model, for tuning how it faces the wall. Default: \"0 0 0\"", "0 0 0");
+        public FakeConVar<bool> replaySmooth = new("matchzy_replay_smooth", "Practice .replay / .strat bots: keep the client interpolating between path steps (no weapon hitch) and write the recorded aim after the bots think. false = the older per-tick teleport and setang only. Default: true", true);
+        // Read from config.cfg as text at load (ConfigManager.ModeCfgAutoUpdateEnabled): the merge runs before the cfg is executed.
+        public FakeConVar<bool> cfgAutoUpdate = new(ConfigManager.ModeCfgAutoUpdateCvar, "After a plugin update, carry changed and new defaults of the mode cfgs (warmup.cfg, live.cfg, prac.cfg ...) into the server's own files. Only lines that still have the old default are changed; the file as it was is kept as <name>.cfg.bak. Read when the plugin loads. Default: true", true);
+        public FakeConVar<bool> practicePreviewDefault = new("matchzy_practice_grenade_preview_default", "Practice: turn the grenade preview camera (picture-in-picture view of where a grenade lands) on for every player when practice starts or they join. Each player can still toggle it with .cam / .preview / .pip. Default: false", false);
         public FakeConVar<bool> spawnMarkersEnabledDefault = new("matchzy_spawn_markers_enabled_default", "Show the .showspawns markers automatically when practice mode starts. Default: true", true);
 
 
@@ -124,6 +136,14 @@ namespace MatchZy
 
         public FakeConVar<int> readyPerTeam = new("matchzy_ready_per_team", "Per-team ready-up. 0 = off (pug: matchzy_minimum_ready_required players in total, loaded match: every player on both teams). N = a team is ready once N of its players have typed .ready, and the match starts when CT and T are both ready. In a loaded match the team's registered players (its roster, at most players_per_team) must also all be on the side, unless the team uses .forceready. Works with and without a loaded match. Default: 0", 0, ConVarFlags.FCVAR_NONE, new CounterStrikeSharp.API.Modules.Cvars.Validators.RangeValidator<int>(0, 10));
 
+        public FakeConVar<bool> readyUseKey = new("matchzy_ready_use_key", "Whether the use key (E) readies a player up during the ready phase, on top of .ready. E only readies, it never un-readies. The ready hints then say 'press E'. Default: true", false);
+
+        public FakeConVar<bool> readyShortStartLoaded = new("matchzy_ready_short_start_loaded", "Loaded matches with listed players: the matchzy_ready_short_start_delay countdown also starts the match when a team has fewer players on the server than its roster and everyone on T and CT is ready (4v5, 4v4, 3v4, 3v5). The short team has at least half of players_per_team (rounded up) and more than half of the other side, so 2v3 and 3v5 start and 2v4 does not; matchzy_ready_max_missing and min_players_to_ready make that stricter. Does not depend on .forceready (matchzy_allow_force_ready, matchzy_forceready_max_missing). When the ready time runs out, such a team counts as ready. false = the match waits for the missing players. Default: true", true);
+
+        public FakeConVar<int> readyShortStartDelay = new("matchzy_ready_short_start_delay", "When everyone on T and CT is ready but there are fewer players than the match waits for, it starts by itself after this many seconds. Pug: fewer than matchzy_minimum_ready_required (3v3, 4v4, 4v5). Match without listed players and without players_per_team (.matchsetup, \"players\": \"any\"): uneven sides (4v5). .unready or a player joining a side stops the countdown. The short side must have more than half of the players of the larger side (3v5 starts, 2v5 and 1v2 do not). 0 = off. Default: 20", 20, ConVarFlags.FCVAR_NONE, new CounterStrikeSharp.API.Modules.Cvars.Validators.RangeValidator<int>(0, 300));
+
+        public FakeConVar<bool> readyTestBots = new("matchzy_ready_test_bots", "Testing only: bots on T and CT count as players who are ready, so one person can fill the sides with bot_add_ct / bot_add_t and try the ready rules and the short start countdown alone. Leave off on a server that plays matches. Default: false", false);
+
         public FakeConVar<bool> readyHintBlinkEnabled = new("matchzy_ready_hint_blink", "Blink the 'YOU ARE NOT READY' line on the HTML READY-UP panel to grab attention. ONLY applies when matchzy_ready_hint_style is 1 (the HTML panel); no effect in classic style (0). Default: false", false);
 
         public FakeConVar<bool> readyClanTagEnabled = new("matchzy_ready_clantag_enabled", "Whether to show [READY] / [UNREADY] clan tags on the scoreboard during the ready phase. Default: true", true);
@@ -166,6 +186,8 @@ namespace MatchZy
         public FakeConVar<bool> asayConsoleEnabled = new("matchzy_asay_console_enabled", "Whether MatchZy responds to the css_asay console command (!asay, all-chat). Disable if another plugin such as CS2-SimpleAdmin owns css_asay, to avoid duplicate chat output. The .asay chat command stays available regardless. Default: true", true);
 
         public FakeConVar<bool> mapConsoleCommandEnabled = new("matchzy_map_console_command_enabled", "Whether MatchZy registers the css_map console command (!map). MatchZy also auto-yields it: if a dedicated map plugin (CS2-SimpleAdmin / CS2MapChange) is installed alongside, css_map is NOT registered even when this is true, avoiding a ConCommand conflict that can block players from connecting. Set false to never register it. The .map chat command stays available regardless. Default: true", true);
+
+        public FakeConVar<bool> commandSuggestions = new("matchzy_command_suggestions", "Whether a mistyped chat command gets a 'did you mean' reply naming the closest MatchZy command (.redy -> .ready). Only near misses are answered. Default: true", true);
 
         public FakeConVar<bool> dotTriggerDedupe = new("matchzy_dot_trigger_dedupe", "Only has an effect when \".\" is listed in PublicChatTrigger/SilentChatTrigger in CounterStrikeSharp's configs/core.json. CSS then already runs css_<command> for a dot message before the chat event fires, so MatchZy skips its own chat dispatch for commands it registers as console commands - otherwise every such command runs twice and prints twice. Set to false to restore the old double-dispatch behaviour. Default: true", true);
 
@@ -252,7 +274,7 @@ namespace MatchZy
             resetCvarsOnSeriesEnd = ParseCvarBool(args, resetCvarsOnSeriesEnd);
         }
 
-        [ConsoleCommand("matchzy_minimum_ready_required", "Minimum ready players required to start the match. Default: 10")]
+        [ConsoleCommand("matchzy_minimum_ready_required", "Minimum ready players required to start the match. Default: 2")]
         public void MatchZyMinimumReadyRequired(CCSPlayerController? player, CommandInfo command)
         {
             if (player != null)

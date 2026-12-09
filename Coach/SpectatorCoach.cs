@@ -121,11 +121,22 @@ public partial class MatchZy
         try
         {
             // Resolved by name only: a hardcoded id would hook whatever message has that id on a
-            // build where the numbering moved.
+            // build where the numbering moved. The registry is keyed by the protobuf message name
+            // (CCSUsrMsg_...), not by the enum name (CS_UM_...), so the message name is tried
+            // first; the enum name stays as a last resort.
             int umId = 0;
-            try { umId = UserMessage.FindIdByName("CS_UM_ProcessSpottedEntityUpdate"); } catch { umId = 0; }
+            foreach (string candidate in new[]
+            {
+                "CCSUsrMsg_ProcessSpottedEntityUpdate",
+                "ProcessSpottedEntityUpdate",
+                "CS_UM_ProcessSpottedEntityUpdate",
+            })
+            {
+                try { umId = UserMessage.FindIdByName(candidate); } catch { umId = 0; }
+                if (umId > 0) break;
+            }
             if (umId <= 0)
-                Log("[SpectatorCoach] CS_UM_ProcessSpottedEntityUpdate not found; radar message hook skipped.");
+                Log("[SpectatorCoach] ProcessSpottedEntityUpdate not found under any name; radar message hook skipped.");
             else
             HookUserMessage(umId, um =>
             {
@@ -841,6 +852,9 @@ public partial class MatchZy
     /// empty map, and roaming would let the coach scout. Leaves the camera alone when nobody of the
     /// coached team is alive.
     /// </summary>
+    // Reused by LockSpectatorCoachCamera, which runs every frame per coach.
+    private readonly List<CCSPlayerPawn> _specCoachMatesBuffer = new();
+
     private void LockSpectatorCoachCamera(CCSPlayerController coach, CsTeam side, SpectatorCoachState state)
     {
         if (side != CsTeam.Terrorist && side != CsTeam.CounterTerrorist)
@@ -866,8 +880,11 @@ public partial class MatchZy
         if (targetEnt != null && targetEnt.IsValid)
         {
             uint ti = targetEnt.Index;
-            foreach (var p in Utilities.GetPlayers())
+            // Slot loops rather than Utilities.GetPlayers(): this runs every frame per coach.
+            int maxSlots = Server.MaxPlayers;
+            for (int slot = 0; slot < maxSlots; slot++)
             {
+                var p = Utilities.GetPlayerFromSlot(slot);
                 if (p == null || !p.IsValid || p.TeamNum != (byte)side || !p.PawnIsAlive || IsMatchCoach(p))
                     continue;
                 var pp = p.PlayerPawn.Value;
@@ -884,9 +901,12 @@ public partial class MatchZy
             return;
 
         // The living teammates in slot order; the next one after the last valid target.
-        var mates = new List<CCSPlayerPawn>();
-        foreach (var p in Utilities.GetPlayers().OrderBy(p => p.Slot))
+        var mates = _specCoachMatesBuffer;
+        mates.Clear();
+        int mateSlots = Server.MaxPlayers;
+        for (int slot = 0; slot < mateSlots; slot++)
         {
+            var p = Utilities.GetPlayerFromSlot(slot);
             if (p == null || !p.IsValid || p.TeamNum != (byte)side || !p.PawnIsAlive || IsMatchCoach(p))
                 continue;
             var pp = p.PlayerPawn.Value;

@@ -41,6 +41,11 @@ namespace MatchZy
         [JsonPropertyName("teamplayers")]
         public JToken? teamPlayers;
 
+        // "captain": optional SteamID64 of the player who does the team's veto. 0 = not set
+        // (the first connected player in roster order is used).
+        [JsonIgnore, Newtonsoft.Json.JsonIgnore]
+        public ulong teamCaptain;
+
         // "coaches": optional roster of SteamIDs (same shapes as "players") that may join this team
         // as its coach. Listed coaches are made coaches automatically on connect.
         [JsonPropertyName("teamcoaches")]
@@ -208,6 +213,113 @@ namespace MatchZy
             command.ReplyToCommand($"Player {playerName} added to {playerTeam} successfully!");
         }
 
+        // For panels: list a coach on a team of the loaded match. matchzy_addplayer puts the
+        // SteamID in "players", and .coach then refuses it when the team has a "coaches" list or
+        // matchzy_coach_listed_only is on, so a panel had no way to add a coach after the load.
+        [ConsoleCommand("matchzy_addcoach", "Adds a coach to the provided team of the loaded match")]
+        [ConsoleCommand("get5_addcoach", "Adds a coach to the provided team of the loaded match")]
+        public void OnAddCoachCommand(CCSPlayerController? player, CommandInfo? command)
+        {
+            if (player != null || command == null)
+                return;
+            if (!isMatchSetup)
+            {
+                command.ReplyToCommand("No match is setup!");
+                return;
+            }
+            if (IsHalfTimePhase())
+            {
+                command.ReplyToCommand("Cannot add coaches during halftime. Please wait until the next round starts.");
+                return;
+            }
+            if (command.ArgCount < 3)
+            {
+                command.ReplyToCommand("Usage: matchzy_addcoach <steam64> <team1|team2> \"<name>\"");
+                return;
+            }
+            if (!ulong.TryParse(command.ArgByIndex(1), out ulong steamId) || steamId == 0)
+            {
+                command.ReplyToCommand("Invalid Steam64");
+                return;
+            }
+            string coachTeamArg = command.ArgByIndex(2);
+            Team? coachTeam = coachTeamArg == "team1" ? matchzyTeam1 : coachTeamArg == "team2" ? matchzyTeam2 : null;
+            if (coachTeam == null)
+            {
+                command.ReplyToCommand("Unknown team: must be one of team1, team2");
+                return;
+            }
+            if (coachTeam.botTeam)
+            {
+                command.ReplyToCommand($"{coachTeamArg} is a bot team and takes no coach.");
+                return;
+            }
+            if (LookupRosterEntry(matchzyTeam1.teamCoaches, steamId) || LookupRosterEntry(matchzyTeam2.teamCoaches, steamId))
+            {
+                command.ReplyToCommand($"{steamId} is already listed as a coach.");
+                return;
+            }
+            // A SteamID listed as a player plays (AssignRosteredCoach), so the coach entry would do nothing.
+            if (LookupRosterEntry(matchzyTeam1.teamPlayers, steamId) || LookupRosterEntry(matchzyTeam2.teamPlayers, steamId))
+            {
+                command.ReplyToCommand($"{steamId} is listed as a player. Remove them with matchzy_removeplayer first.");
+                return;
+            }
+
+            string coachName = command.ArgCount > 3 ? command.ArgByIndex(3) : "";
+            string steamIdText = steamId.ToString();
+            if (coachTeam.teamCoaches is JArray coachArray)
+                coachArray.Add(steamIdText);
+            else if (coachTeam.teamCoaches is JObject coachObject)
+                coachObject[steamIdText] = coachName;
+            else
+                coachTeam.teamCoaches = new JObject { [steamIdText] = coachName };
+
+            command.ReplyToCommand($"Coach {steamIdText} added to {coachTeamArg} successfully!");
+            if (!coachEnabled.Value)
+                command.ReplyToCommand("Note: coaching is disabled (matchzy_coach_enabled), so the entry has no effect until it is enabled.");
+
+            // Already on the server: the same idempotent step a listed coach gets on connect and on
+            // the player list refresh. Next frame, as it touches the scoreboard and clan tag.
+            Server.NextFrame(() =>
+            {
+                if (!isMatchSetup)
+                    return;
+                CCSPlayerController? coach = PlayerFromSteamId(steamId);
+                if (IsPlayerValid(coach))
+                    AssignRosteredCoach(coach!);
+            });
+        }
+
+        // For panels: kick by SteamID64, so they need not parse "status" for the user id (which
+        // changes on every connect). get5_status lists steamid and userid of the players.
+        [ConsoleCommand("matchzy_kick", "Kicks the player with the given SteamID64")]
+        [CommandHelper(minArgs: 1, usage: "<steam64> [reason]")]
+        public void OnKickPlayerCommand(CCSPlayerController? player, CommandInfo command)
+        {
+            if (player != null)
+                return;
+            if (!ulong.TryParse(command.ArgByIndex(1), out ulong steamId))
+            {
+                command.ReplyToCommand("[MatchZy] Usage: matchzy_kick <steam64> [reason]");
+                return;
+            }
+            var target = Utilities.GetPlayers().FirstOrDefault(p => IsPlayerValid(p) && !p.IsBot && !p.IsHLTV && p.SteamID == steamId);
+            if (target == null || !target.UserId.HasValue)
+            {
+                command.ReplyToCommand($"[MatchZy] No player with SteamID {steamId} is on the server.");
+                return;
+            }
+            string reason = command.ArgCount > 2 ? string.Join(" ", Enumerable.Range(2, command.ArgCount - 2).Select(command.ArgByIndex)) : "";
+            reason = new string(reason.Where(c => c != '"' && c != ';' && !char.IsControl(c)).ToArray()).Trim();
+            if (reason.Length > 120)
+                reason = reason[..120];
+            int userId = target.UserId.Value;
+            Log($"[matchzy_kick] Kicking {target.PlayerName} ({steamId}){(reason != "" ? $": {reason}" : "")}");
+            command.ReplyToCommand($"[MatchZy] Kicked {target.PlayerName} ({steamId}).");
+            Server.NextFrame(() => Server.ExecuteCommand(reason != "" ? $"kickid {userId} \"{reason}\"" : $"kickid {userId}"));
+        }
+
         [ConsoleCommand("matchzy_removeplayer", "Removes the player from all the teams")]
         [ConsoleCommand("get5_removeplayer", "Removes the player from all the teams")]
         [CommandHelper(minArgs: 1, usage: "<steam64>")]
@@ -238,7 +350,7 @@ namespace MatchZy
             if (success)
             {
                 command.ReplyToCommand($"Successfully removed player {steamId}");
-                CCSPlayerController? removedPlayer = Utilities.GetPlayerFromSteamId(steamId);
+                CCSPlayerController? removedPlayer = PlayerFromSteamId(steamId);
                 if (IsPlayerValid(removedPlayer))
                 {
                     //PrintToAllChat($"{RED} Kicking player {GREEN}{removedPlayer!.PlayerName}  {RED}Not a player in this game.");
@@ -301,7 +413,8 @@ namespace MatchZy
 
         public bool RemovePlayerFromTeam(string steamId)
         {
-            List<JToken?> teams = [matchzyTeam1.teamPlayers, matchzyTeam2.teamPlayers, matchConfig.Spectators];
+            // The coach lists too: matchzy_addcoach had no way back otherwise.
+            List<JToken?> teams = [matchzyTeam1.teamPlayers, matchzyTeam2.teamPlayers, matchConfig.Spectators, matchzyTeam1.teamCoaches, matchzyTeam2.teamCoaches];
 
             bool removed = false;
             foreach (var team in teams)

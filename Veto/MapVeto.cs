@@ -80,6 +80,10 @@ namespace MatchZy
                 PrintLocalizedToAll("matchzy.veto.captainfor", matchzyTeam1.teamName, playerData[team1Captain].PlayerName);
                 PrintLocalizedToAll("matchzy.veto.captainfor", matchzyTeam2.teamName, playerData[team2Captain].PlayerName);
 
+                PublishVetoStarted();
+                // Stopped before the first step, so the step is not reported as "countdown".
+                vetoStateTimer?.Kill();
+                vetoStateTimer = null;
                 HandleVetoStep();
                 vetoStateTimer?.Kill();
                 vetoStateTimer = null;
@@ -142,6 +146,7 @@ namespace MatchZy
         {
             vetoStepTimer?.Kill();
             vetoStepTimer = null;
+            vetoStepArmedAt = null;
             vetoStepToken++;
         }
 
@@ -152,6 +157,7 @@ namespace MatchZy
             if (timeout <= 0)
                 return;
             int token = vetoStepToken;
+            vetoStepArmedAt = DateTime.UtcNow;
             PrintLocalizedToAll("matchzy.util.vetosteptimeout", timeout);
             vetoStepTimer = AddTimer(timeout, () =>
             {
@@ -166,6 +172,7 @@ namespace MatchZy
         // paths as the chat commands (so the usual chat lines and veto events are sent).
         private void AutoVetoStep()
         {
+            vetoActionSource = "timeout";
             try
             {
                 if (SidePickPending())
@@ -197,6 +204,10 @@ namespace MatchZy
             catch (Exception e)
             {
                 Log($"[AutoVetoStep] {e.Message}");
+            }
+            finally
+            {
+                vetoActionSource = "captain";
             }
         }
 
@@ -364,7 +375,10 @@ namespace MatchZy
                 MapName = mapRemovedName,
                 // 0-based like every other event (map_result, going_live, ...); the map was just added.
                 MapNumber = matchConfig.Maplist.Count - 1,
-                Team = (matchzyTeam == matchzyTeam1) ? "team1" : "team2",
+                // The last map left is nobody's pick (the decider); it used to be reported as team1's.
+                Team = team == 0 ? "none" : (matchzyTeam == matchzyTeam1) ? "team1" : "team2",
+                Captain = VetoEventCaptain(matchzyTeam == matchzyTeam1 ? "team1" : "team2", decider: team == 0),
+                Source = team == 0 ? "decider" : vetoActionSource,
             };
 
             PublishEvent(mapPickedEvent);
@@ -394,6 +408,8 @@ namespace MatchZy
                 MatchId = liveMatchId,
                 MapName = mapRemovedName,
                 Team = (matchzyTeam == matchzyTeam1) ? "team1" : "team2",
+                Captain = VetoEventCaptain(matchzyTeam == matchzyTeam1 ? "team1" : "team2"),
+                Source = vetoActionSource,
             };
 
             PublishEvent(mapMapVetoedEvent);
@@ -517,23 +533,44 @@ namespace MatchZy
             StartWarmup();
         }
 
+        // Veto captain of a team, in this order: the team's "captain" SteamID from the match config,
+        // then the first connected player in roster order (panels list the captain first), then any
+        // player on the team's side (no roster: .matchsetup, open teams).
         public int GetTeamCaptain(string team)
         {
             Team matchzyTeam = team == "team1" ? matchzyTeam1 : matchzyTeam2;
             int teamSide = teamSides[matchzyTeam] == "CT" ? 3 : 2;
+
+            Dictionary<ulong, int> onSide = new();
+            int firstOnSide = -1;
             foreach (var key in playerData.Keys)
             {
-                if (!playerData[key].IsValid || playerData[key].IsBot)
+                var player = playerData[key];
+                if (!player.IsValid || player.IsBot || player.TeamNum != teamSide)
                     continue;
-                if (playerData[key].TeamNum == teamSide)
-                    return key;
+                if (firstOnSide == -1)
+                    firstOnSide = key;
+                onSide.TryAdd(player.SteamID, key);
             }
 
-            return -1;
+            if (matchzyTeam.teamCaptain != 0 && onSide.TryGetValue(matchzyTeam.teamCaptain, out int configured))
+                return configured;
+
+            foreach (string rosterId in RosterPlayerIds(matchzyTeam))
+            {
+                if (ulong.TryParse(rosterId, out ulong steamId) && onSide.TryGetValue(steamId, out int listed))
+                    return listed;
+            }
+
+            return firstOnSide;
         }
 
         public void SwapPlayersToTeams()
         {
+            // No rosters (.matchsetup): the players chose their sides themselves, and GetPlayerTeam
+            // has no team for anyone, which would send every player to None.
+            if (!IsTeamWhitelistConfigured())
+                return;
             foreach (var key in playerData.Keys)
             {
                 var p = playerData[key];
@@ -725,6 +762,8 @@ namespace MatchZy
                 MapNumber = mapNumber, // 0-based, like the other events
                 Team = (matchzyTeam == matchzyTeam1) ? "team1" : "team2",
                 Side = sideFormatted.ToLower(),
+                Captain = VetoEventCaptain(team),
+                Source = vetoActionSource,
             };
             PublishEvent(sidePickedEvent);
         }
@@ -845,11 +884,52 @@ namespace MatchZy
                 unpauseData["t"] = false;
                 unpauseData["pauseTeam"] = "";
             }
+            // Skipping only flipped the flags: the map list and the sides stayed empty (or half
+            // filled), so the series stopped after its first map (HandleMatchEnd read past the end
+            // of Maplist). Fill both the way a finished veto leaves them, the current map first.
+            CompleteMapListForSkippedVeto();
+            if (matchConfig.Maplist.Count > 0)
+            {
+                FinishVeto();
+                return;
+            }
             isWarmup = true;
             readyAvailable = true;
             isPreVeto = false;
             isVeto = false;
             StartWarmup();
+        }
+
+        private void CompleteMapListForSkippedVeto()
+        {
+            var pool = new List<string>(matchConfig.MapsLeftInVetoPool);
+            // Nothing picked yet: play the map the server is on first, when it is in the pool.
+            if (matchConfig.Maplist.Count == 0)
+            {
+                int current = pool.FindIndex(m => IsSameMap(m, Server.MapName));
+                if (current > 0)
+                {
+                    string map = pool[current];
+                    pool.RemoveAt(current);
+                    pool.Insert(0, map);
+                }
+            }
+            foreach (string map in pool)
+            {
+                if (matchConfig.Maplist.Count >= matchConfig.NumMaps)
+                    break;
+                if (!matchConfig.Maplist.Contains(map))
+                    matchConfig.Maplist.Add(map);
+            }
+            while (matchConfig.MapSides.Count < matchConfig.Maplist.Count)
+            {
+                matchConfig.MapSides.Add(matchConfig.MatchSideType switch
+                {
+                    "never_knife" => "team1_ct",
+                    "random" => new Random().Next(0, 2) == 0 ? "team1_ct" : "team1_t",
+                    _ => "knife",
+                });
+            }
         }
     }
 }
