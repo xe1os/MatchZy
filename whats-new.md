@@ -2,6 +2,76 @@
 
 A short summary of each release. The [full changelog](changelog.md) has the details and background for every change.
 
+## 1.0.35 <small>December 22, 2026</small>
+
+!!! warning "Action needed"
+    - MatchZy no longer sets `tv_record_immediate`. If you want the demo written to disk while the match runs (and not held back by `tv_delay`), put `tv_record_immediate 1` in your own server cfg, for example the one that holds your CSTV settings.
+
+- **New:** `matchzy_demo_status` / `.demostatus` for admins: whether MatchZy is recording right now, the demo file, its size, how long it has been recording and `tv_delay`.
+- **Changed:** The server log says `[Demo] RECORDING: <file>` when a recording is confirmed on disk and `[Demo] STOPPED: <file> (<size>, <length>)` when it ends.
+- **Changed:** When the demo watchdog restarts a stalled recording, the chat says so.
+
+## 1.0.34 <small>December 16, 2026</small>
+
+- **New:** `.ma` -> **Quick start**: start a match, a scrim or practice with one pick, each with a chat line that says what happens next.
+- **New:** `.ma` without CS2MenuManager lists the chat commands behind the menu and where to get the plugin.
+- **New:** Practice: `.spray` / `.recoil` prints a summary after each spray on a bot (hits, damage, hitgroups, time to kill).
+- **New:** Practice: `.damageinfo` chooses how much the damage line for a hit on a bot says; the default now adds hitgroup, armor damage and distance.
+- **New:** `.status` for admins: phase, match and map, score, who paused, who is missing or not ready, the main settings, demo / events / last backup, and the number of setup problems.
+- **New:** `matchzy_doctor` / `.doctor`: checks launch options, CSTV, config files, CS2MenuManager, the gamedata signatures against the running CS2 build and the database, one line per check.
+- **New:** `.ma` -> **Players**: move a player to CT, T or Spectator, swap two players, make or remove a coach, kick. Moves work before the match starts and in practice.
+- **New:** `.ma` -> **Settings**: knife round, play all rounds, whitelist, friendly fire, all chat, auto pause, tech pause, `.stop`, coaching, side vote panel and short-handed start, each with its current value; select one to flip it.
+- **New:** `.ma` -> **Match Status** shows the `.status` lines.
+- **New:** `.ma` -> **Ready-up** (mark everyone ready, more ready time, players needed) and **Change Map**; a player in **Players** can be marked ready.
+- **New:** `.ma` -> Match Control: Yes / No before restart, force end and stop; "Knife winners: stay / switch" during the side selection; **Veto** takes the pending ban / pick / side step or skips the veto.
+- **New:** `.ma` -> Settings -> "Save as server default" writes the settings to `config.cfg`.
+- **New:** `.matchsetup` lists the last 3 setups ("Again: ..."): one pick, then confirm.
+- **New:** `matchzy_side_decision <stay|switch|ct|t>` / `.sidedecision`: an admin or panel decides the side choice after the knife round.
+- **New:** `matchzy_side_selection_timeout` (default `60`): seconds the knife round winners have to pick a side.
+- **New:** `matchzy_ready_stall_admin_hint` (default `180`): admins get a chat line with who is missing or not ready when a loaded match's ready-up waits that long. `0` = off.
+- **New:** `matchzy_practice_xray_default` (default `true`) and `matchzy_practice_bot_respawn_delay` (default `0.1`).
+- **Changed:** The `.ma` and `.matchsetup` menus are in each player's language (12 languages).
+- **Changed:** `.help` ends with a line for admins (`.ma`, `.status`, `.mhelp`) and a link to the new "Your first match" guide.
+- **Changed:** Six refusals ("You are not an admin", "No match is loaded", ...) say what to do next.
+- **Changed:** The knife toggle in `.ma` moved from Match Control to Settings.
+- **Changed:** With WeaponPaints installed, `!knife` only opens its knife menu and no longer turns the knife round on or off. `.kr`, `.rk`, `.kniferound` and `.knife` still do. Help and hints now name `.kr`.
+- **Fixed:** A round restore forced in warmup stayed queued, so the next map's start restored the old round again.
+- **Fixed:** Restoring a round of a wingman, rush or 1v1 match on a server in another game mode loads the map again in the match's game mode first.
+- **Fixed:** A server restart between two maps of a series continues with the next map at the right series score, instead of restoring the finished map or starting over at 0-0.
+- **Fixed:** `matchzy_addplayer` moves a player who is already on the server to their side.
+- **Fixed:** `get5_status` showed `none` during a match started with `.match` / `.scrim`.
+- **Fixed:** Rush: the ready-up played real rounds every few seconds (score counting up, arena changing) with `matchzy_ready_hint_style` `1` or `2`.
+- **Fixed:** Rush: round 1 could start with the players in one arena and the tower in another.
+
+## 1.0.33 <small>December 15, 2026</small>
+
+- **Changed:** The grenade follow camera in practice no longer starts by itself: press E while your grenade is in the air to follow it (also after `.throw` / `.rethrow`). `.follownade` brings the automatic modes back; `matchzy_practice_follownade_default` sets the server default.
+- **New:** `matchzy_knife_side_vote` (default `false`): the knife round winners pick their side in the game's vote panel (F1 = switch, F2 = stay). `.stay` / `.switch` still work.
+- **New:** `matchzy_practice_lineups_visible_to_all` (default `true`): every player can browse and load other players' saved lineups in practice (`.nades` -> "Other players", or `.loadnade <name>`). Only the owner can change or delete them.
+- **New:** `.copynade <name>` copies another player's lineup into your own, so it gets a `.shownades` mark and can be changed.
+- **New:** `.movebot` (your nearest bot comes to you), `.swapbot` (change places with it) and `.botaim` (a bot on the floor you aim at).
+- **New:** `.repeat <seconds> <command>` runs a throw command again and again (`.repeat 5 .throw`); `.stoprepeat` ends it. `.forward` is the opposite of `.back`.
+- **New:** `.countdown [seconds]`: a countdown from the round time that starts when you move.
+- **New:** `matchzy_friendly_flash_min_duration_seconds` (default `0`): shortest blind time for a team flash to count in `friendlies_flashed`.
+- **New:** `round_end` event carries `bomb_site` (`"a"` / `"b"`, empty without a plant).
+- **Changed:** The spawn smoke timer (`.smoketimer`) is off by default: no "Smoke thrown / popped" chat lines unless you turn it on.
+- **Changed:** Lineup marks no longer show a floating grenade where a lineup lands: new `matchzy_practice_landing_marks` (default `false`) brings it back.
+- **Changed:** A loaded lineup no longer draws the orange flight path line: new `matchzy_practice_lineup_flight_path` (default `false`) brings it back.
+- **Changed:** A throw of a loaded lineup no longer prints "on target" / "missed" in chat or shows a score: new `matchzy_practice_throw_verdict` (default `false`) brings it back.
+- **Changed:** Lineup marks no longer draw a square on the floor under a throw spot: new `matchzy_practice_lineup_floor_squares` (default `false`) brings it back.
+- **Changed:** `.replay` and `.strat` bots start with the recorded pistol and primary instead of getting them in the middle of the replay.
+- **Changed:** `.strat` removes its bots once the last role has finished; before, they stood there until `.strat stop`.
+- **Changed:** `.showspawns` boxes are there the moment practice starts, CT spawns are a deeper blue, and `.spawn` / E on a box put you on the floor instead of in the air above it.
+- **Changed:** A killed practice bot no longer leaves its guns and grenades on the floor.
+- **Fixed:** `.sleep` from practice mode left grenades, infinite ammo and `sv_cheats` on.
+- **Fixed:** Ready and coach scoreboard tags showed double brackets (`[[READY]]`).
+- **Fixed:** `.showspawns` boxes and `.shownades` markers were gone after `.rs` / `.rr` in practice.
+- **Fixed:** `.showspawns` no longer names a spawn that is behind the wall you are looking at.
+- **Fixed:** `.botgun` left the bot with empty hands and the new gun on its back.
+- **Fixed:** Practice no longer fills the server console with "No valid positions in history for BacktrackPlayer" reports when you shoot a bot.
+- **Fixed:** `.showspawns` boxes and numbers hung in the air at spawn points above a sloped floor (T spawn on de_dust2).
+- **Fixed:** `matchzy_stats_players` and the stats CSV were 1 or 2 kills short for a player who left the server before the last round of a map ended. Stats are now also written when a player leaves during a live map.
+
 ## 1.0.32 <small>December 9, 2026</small>
 
 !!! warning "Action needed"
@@ -59,21 +129,21 @@ A short summary of each release. The [full changelog](changelog.md) has the deta
 - **Fixed:** Practice: lineups saved with `matchzy_save_nades_as_global_enabled true` show up in `.shownades`, and `.libadd` finds them.
 - **Fixed:** Practice: `.libadd` no longer replaces another lineup of the same name in the shared library; the new one is added as `<name>_2`.
 
-## 1.0.29 <small>November 25, 2026</small>
-
-- **New:** Player stats in the `round_end` and `map_result` events and the `_stats.json` file have `weapon_kills` (enemies killed per weapon), `weapon_type_kills` (per type: rifle, sniper, pistol and so on) and `awp_kills`.
-- **Changed:** A match that starts on the map the previous match ended on reloads that map first, so it always has a CSTV client for the demo.
-- **Fixed:** `get5_status` no longer swaps the two teams' map score, side and player count during halftime.
-- **Fixed:** `kills` in the database no longer ends up 1 lower than the `player_death` events: a kill in the second before round 1 starts is no longer sent or counted.
-- **Fixed:** Joining during halftime no longer fails with "team full", and `.coach t` / `.coach ct` during halftime picks the right team.
-- **Fixed:** A player who reconnects during the knife round or side selection is moved to their team's side.
-- **Fixed:** `get5_status` reports `post_game`, not `live`, from the end of a series until the match is reset.
-
-## 1.0.28 <small>November 23, 2026</small>
-
-- **Removed:** Inspect (F) no longer starts the grenade follow camera in practice; use `.follownade` to pick lineup spots, every throw or off.
-
 ## Older releases
+
+??? note "1.0.29 - November 25, 2026"
+
+    - **New:** Player stats in the `round_end` and `map_result` events and the `_stats.json` file have `weapon_kills` (enemies killed per weapon), `weapon_type_kills` (per type: rifle, sniper, pistol and so on) and `awp_kills`.
+    - **Changed:** A match that starts on the map the previous match ended on reloads that map first, so it always has a CSTV client for the demo.
+    - **Fixed:** `get5_status` no longer swaps the two teams' map score, side and player count during halftime.
+    - **Fixed:** `kills` in the database no longer ends up 1 lower than the `player_death` events: a kill in the second before round 1 starts is no longer sent or counted.
+    - **Fixed:** Joining during halftime no longer fails with "team full", and `.coach t` / `.coach ct` during halftime picks the right team.
+    - **Fixed:** A player who reconnects during the knife round or side selection is moved to their team's side.
+    - **Fixed:** `get5_status` reports `post_game`, not `live`, from the end of a series until the match is reset.
+
+??? note "1.0.28 - November 23, 2026"
+
+    - **Removed:** Inspect (F) no longer starts the grenade follow camera in practice; use `.follownade` to pick lineup spots, every throw or off.
 
 ??? note "1.0.27 - November 22, 2026"
 
@@ -238,7 +308,7 @@ A short summary of each release. The [full changelog](changelog.md) has the deta
 
 ??? note "1.0.19 - October 24, 2026"
 
-    - **Fixed:** GOTV demos are recorded again on Windows servers. The current CS2 build rejected the demo path MatchZy sent (`couldn't open file ... for writing`), so no demo was saved.
+    - **Fixed:** CSTV demos are recorded again on Windows servers. The current CS2 build rejected the demo path MatchZy sent (`couldn't open file ... for writing`), so no demo was saved.
 
 ??? note "1.0.18 - October 24, 2026"
 

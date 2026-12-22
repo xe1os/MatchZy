@@ -136,7 +136,6 @@ namespace MatchZy
                         PrintToPlayerChat(player, Localizer.ForPlayer(player, "matchzy.ready.markedready"));
                         PublishPlayerReadyChanged(player, true);
 
-                        // NEW: Check if this team is now ready
                         bool isTeamReady = IsTeamReady(team);
                         if (isTeamReady)
                         {
@@ -225,7 +224,6 @@ namespace MatchZy
                     Server.ExecuteCommand("mp_swapteams;");
                     SwapSidesInTeamData(true);
                     PrintLocalizedToAll("matchzy.knife.chosect", knifeWinnerName);
-                    // Server.PrintToChatAll($"{chatPrefix} {ChatColors.Green}{knifeWinnerName}{ChatColors.Default} has chosen to play CT side!");
                     StartLive();
                 }
             }
@@ -253,7 +251,6 @@ namespace MatchZy
                     Server.ExecuteCommand("mp_swapteams;");
                     SwapSidesInTeamData(true);
                     PrintLocalizedToAll("matchzy.knife.choset", knifeWinnerName);
-                    // Server.PrintToChatAll($"{chatPrefix} {ChatColors.Green}{knifeWinnerName}{ChatColors.Default} has chosen to play T side!");
                     StartLive();
                 }
             }
@@ -270,7 +267,6 @@ namespace MatchZy
                 SideSelectionTimer?.Kill();
                 SideSelectionTimer = null;
                 PrintLocalizedToAll("matchzy.knife.decidedtostay", knifeWinnerName);
-                // Server.PrintToChatAll($"{chatPrefix} {ChatColors.Green}{knifeWinnerName}{ChatColors.Default} has decided to stay!");
                 StartLive();
             }
         }
@@ -325,7 +321,6 @@ namespace MatchZy
 
             SideSwitchCommand(player, CsTeam.Terrorist);
 
-            // Fjern droppede granater med delay
             AddTimer(
                 0.2f,
                 () =>
@@ -367,7 +362,6 @@ namespace MatchZy
 
             SideSwitchCommand(player, CsTeam.CounterTerrorist);
 
-            // Fjern droppede granater med delay
             AddTimer(
                 0.2f,
                 () =>
@@ -394,7 +388,6 @@ namespace MatchZy
                             if (entity == null || !entity.IsValid)
                                 continue;
 
-                            // Tjek om entityen har en owner (ikke droppet)
                             var ownerEntity = entity.OwnerEntity;
                             if (ownerEntity != null && ownerEntity.IsValid && ownerEntity.Value != null)
                                 continue;
@@ -574,7 +567,6 @@ namespace MatchZy
                     unpauseData["ct"] = false;
                     unpauseData["t"] = false;
 
-                    // Send webhook for live scorebot
                     if (!string.IsNullOrEmpty(matchConfig.RemoteLogURL))
                     {
                         var unpauseEvent = new MatchUnpausedLiveEvent
@@ -596,7 +588,6 @@ namespace MatchZy
                     unpauseData["ct"] = false;
                     unpauseData["t"] = false;
 
-                    // Send webhook for live scorebot
                     if (!string.IsNullOrEmpty(matchConfig.RemoteLogURL))
                     {
                         var unpauseEvent = new MatchUnpausedLiveEvent
@@ -701,12 +692,10 @@ namespace MatchZy
                 {
                     if (player == null)
                     {
-                        // ReplyToUserCommand(player, $"Skip veto command cannot be used if match has already started!");
                         ReplyToUserCommand(player, Localizer.ForPlayer(player, "matchzy.cc.skipvetomatchstarted"));
                     }
                     else
                     {
-                        // player.PrintToChat($"{chatPrefix} Skip veto command cannot be used if match has already started!");
                         PrintToPlayerChat(player, Localizer.ForPlayer(player, "matchzy.cc.skipvetomatchstarted"));
                     }
                 }
@@ -720,12 +709,10 @@ namespace MatchZy
                     SkipVeto();
                     if (player == null)
                     {
-                        // ReplyToUserCommand(player, $"Veto phase has been cancelled!");
                         ReplyToUserCommand(player, Localizer.ForPlayer(player, "matchzy.cc.skipveto"));
                     }
                     else
                     {
-                        // player.PrintToChat($"{chatPrefix} Veto phase has been cancelled!");
                         PrintToPlayerChat(player, Localizer.ForPlayer(player, "matchzy.cc.skipveto"));
                     }
                 }
@@ -736,6 +723,29 @@ namespace MatchZy
             }
         }
 
+        // Admins who already got the "!knife is the knife menu" line (once per plugin load).
+        private readonly HashSet<ulong> _knifeAliasHintShown = new();
+        private bool? _weaponPaintsInstalled;
+
+        // True when a WeaponPaints plugin folder with its DLL sits next to MatchZy's. Checked once.
+        private bool IsWeaponPaintsInstalled()
+        {
+            if (_weaponPaintsInstalled.HasValue)
+                return _weaponPaintsInstalled.Value;
+            bool found = false;
+            try
+            {
+                string? pluginsDir = Path.GetDirectoryName(ModuleDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+                found = pluginsDir != null && File.Exists(Path.Combine(pluginsDir, "WeaponPaints", "WeaponPaints.dll"));
+            }
+            catch (Exception e)
+            {
+                Log($"[KnifeAlias] could not check for WeaponPaints: {e.Message}");
+            }
+            _weaponPaintsInstalled = found;
+            return found;
+        }
+
         [ConsoleCommand("css_roundknife", "Toggles knife round for the match.")]
         [ConsoleCommand("css_rk", "Toggles knife round for the match.")]
         [ConsoleCommand("css_kr", "Toggles knife round for the match.")]
@@ -743,6 +753,18 @@ namespace MatchZy
         [ConsoleCommand("css_knife", "Toggles knife round for the match.")]
         public void OnKnifeCommand(CCSPlayerController? player, CommandInfo? command)
         {
+            // WeaponPaints registers css_knife too (its knife menu), so "!knife" from a player ran
+            // both plugins: an admin who opened the knife menu also turned the knife round off
+            // without noticing. With WeaponPaints installed, css_knife typed by a player is left
+            // to WeaponPaints; .rk / .kniferound, the other css_ names and the console still toggle.
+            if (player != null && command != null && IsWeaponPaintsInstalled()
+                && string.Equals(command.GetArg(0), "css_knife", StringComparison.OrdinalIgnoreCase))
+            {
+                if (IsPlayerAdmin(player, "css_roundknife", "@css/config") && _knifeAliasHintShown.Add(player.SteamID))
+                    PrintToPlayerChat(player, Localizer.ForPlayer(player, "matchzy.cc.knifealias"));
+                return;
+            }
+
             // player == null is the server console / panel console (rcon). It used to return
             // here, so the knife round could only be toggled in game.
             if (!IsPlayerAdmin(player, "css_roundknife", "@css/config"))
@@ -1007,7 +1029,6 @@ namespace MatchZy
                 return false;
 
             // Localized message if you have it, otherwise plain text:
-            // ReplyToUserCommand(player, Localizer.ForPlayer(player, "matchzy.pm.nostartindry"));
             ReplyToUserCommand(player, Localizer.ForPlayer(player, "matchzy.cmd.nostartindryrun"));
             return true; // means: blocked
         }
@@ -1384,7 +1405,6 @@ namespace MatchZy
                 return;
             }
 
-            // Reset all player practice settings when exiting
             ResetAllPlayerPracticeSettings(enteringPractice: false);
             SetExplicitMode(1);
 
@@ -1426,27 +1446,6 @@ namespace MatchZy
             }
         }
 
-        //[ConsoleCommand("css_playout", "Toggles playout (Playing of max rounds)")]
-        //public void OnPlayoutCommand(CCSPlayerController? player, CommandInfo? command) {
-        //    if (IsPlayerAdmin(player, "css_playout", "@css/config")) {
-        //        isPlayOutEnabled = !isPlayOutEnabled;
-        //        if(isPlayOutEnabled) isKnifeRequired = false;
-        //        string playoutStatus = isPlayOutEnabled? "Enabled" : "Disabled";
-        //        if (player == null) {
-        //           // ReplyToUserCommand(player, $"Playout is now {playoutStatus}!");
-        //            ReplyToUserCommand(player, Localizer["matchzy.cc.playout", playoutStatus]);
-        //        } else {
-        //            // player.PrintToChat($"{chatPrefix} Playout is now {ChatColors.Green}{playoutStatus}{ChatColors.Default}!");
-        //            PrintToPlayerChat(player, Localizer["matchzy.cc.playout", playoutStatus]);
-        //        }
-        //
-        //        HandlePlayoutConfig();
-        //
-        //            } else {
-        //                SendPlayerNotAdminMessage(player);
-        //            }
-        //        }
-
         [ConsoleCommand("matchzy_version", "Displays the current MatchZy version")]
         [ConsoleCommand("css_matchzy_version", "Displays the current MatchZy version")]
         [ConsoleCommand("mikzy_version", "Displays the current MikZy version")]
@@ -1481,7 +1480,6 @@ namespace MatchZy
             Match serverMatch = serverRegex.Match(steamInfContent);
             string? serverVersion = serverMatch.Success ? serverMatch.Groups[1].Value : null;
 
-            // Build the response similar to CS2 status command format
             if (patchVersion != null && serverVersion != null)
             {
                 reply($"Protocol version: [{patchVersion}/{serverVersion}]");
@@ -1511,7 +1509,6 @@ namespace MatchZy
             if (player == null || !player.PawnIsAlive || player.Team == CsTeam.Spectator || player.Team == CsTeam.None)
                 return HookResult.Stop;
 
-            // Additional safety check for PlayerPawn
             if (!player.PlayerPawn.IsValid || player.PlayerPawn.Value == null)
                 return HookResult.Stop;
 

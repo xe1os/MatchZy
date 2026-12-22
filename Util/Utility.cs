@@ -473,13 +473,11 @@ namespace MatchZy
                     }
                     else
                     {
-                        // Player no longer exists, mark for removal
                         keysToRemove.Add(key);
                     }
                 }
             }
 
-            // Clean up stale entries
             foreach (var key in keysToRemove)
             {
                 playerReadyStatus.Remove(key);
@@ -815,7 +813,7 @@ namespace MatchZy
             try { ShutdownPracticeExtrasForUnload(unloadTouchEntities); } catch { }
             if (unloadTouchEntities)
             {
-                try { HideNadeMarkers(); } catch { }
+                try { HideNadeMarkers(immediate: true); } catch { }
             }
             try { ShutdownSpectatorCoachesForUnload(unloadTouchEntities); } catch { }
             // The ready-phase "fake warmup" (matchzy_ready_hint_style 1) forces m_bWarmupPeriod off +
@@ -886,6 +884,10 @@ namespace MatchZy
                 try { Log($"[Unload] Leaving the mode failed: {e.Message}"); } catch { }
             }
         }
+
+        // Ready phase: is the server in the rush game mode (read twice a second).
+        private bool _readyIsRush;
+        private bool _readyRushChecked;
 
         // OnTick: re-send the center HTML panel EVERY tick so the native "WARMUP" HUD (from
         // mp_warmup_pausetimer) cannot flicker through it. Rendered per player and localized,
@@ -960,7 +962,17 @@ namespace MatchZy
                 if (gr != null)
                 {
                     bool changed = false;
-                    if (gr.WarmupPeriod)
+                    // Rush keeps the real warmup. With warmup off the engine plays rounds, and in
+                    // rush it sets mp_roundtime for the arena at every round start and ends the
+                    // round whatever mp_ignore_round_win_conditions says: the ready phase then
+                    // cycled real rounds every few seconds (score counting up, arena changing).
+                    // The game mode is read twice a second, not every tick.
+                    if (_readyTickCounter % 32 == 1 || _readyRushChecked == false)
+                    {
+                        _readyIsRush = GetGameMode() == GameModeRush;
+                        _readyRushChecked = true;
+                    }
+                    if (gr.WarmupPeriod && !_readyIsRush)
                     {
                         gr.WarmupPeriod = false;
                         changed = true;
@@ -1364,7 +1376,6 @@ namespace MatchZy
             MarkReadyPhaseStarted();
             unreadyPlayerMessageTimer?.Kill();
             unreadyPlayerMessageTimer = null;
-            //unreadyPlayerMessageTimer ??= AddTimer(chatTimerDelay, SendUnreadyPlayersMessage, TimerFlags.REPEAT);
 
             // Ready-status HTML panel: re-send every 1s (each print lasts ~2s, so it stays
             // solid with overlap) and drive the optional blink on the NOT-READY line.
@@ -1447,7 +1458,6 @@ namespace MatchZy
             // on screen next to a 0-0 score. Clear it again once the warmup restart has settled.
             ScheduleRoundHistoryWipe();
 
-            // Ensure spectator limit is properly set
             Server.ExecuteCommand("mp_spectators_max 20");
 
             ClearClanTags();
@@ -1499,21 +1509,18 @@ namespace MatchZy
         {
             // Warmup aim-bots must never survive into the knife round.
             KillWarmupBots();
-            // Kills unready players message timer
             if (unreadyPlayerMessageTimer != null)
             {
                 unreadyPlayerMessageTimer.Kill();
                 unreadyPlayerMessageTimer = null;
             }
 
-            // Kill ready status hint timer
             if (readyStatusHintTimer != null)
             {
                 readyStatusHintTimer.Kill();
                 readyStatusHintTimer = null;
             }
 
-            // Setting match phases bools
             matchStarted = true;
             isKnifeRound = true;
             readyAvailable = false;
@@ -1548,7 +1555,6 @@ namespace MatchZy
         private void StartAfterKnifeWarmup()
         {
             isWarmup = true;
-            //DrawSideSelection();
             ExecWarmupCfg();
             knifeWinnerName = knifeWinner == 3 ? reverseTeamSides["CT"].teamName : reverseTeamSides["TERRORIST"].teamName;
             ShowDamageInfo();
@@ -1556,6 +1562,36 @@ namespace MatchZy
             sideSelectionMessageTimer ??= AddTimer(chatTimerDelay, SendSideSelectionMessage, TimerFlags.REPEAT);
 
             DrawSideSelection();
+            QueueKnifeSideVote();
+            StayWhenKnifeWinnerHasNoHumans();
+        }
+
+        private bool KnifeWinnerHasHumans()
+        {
+            foreach (var p in Utilities.GetPlayers())
+            {
+                if (IsHumanPlayerValid(p) && p.TeamNum == knifeWinner)
+                    return true;
+            }
+            return false;
+        }
+
+        // The knife winner is a side with no human on it (bots only, or everyone left): nobody
+        // can type .stay / .switch, and the match sat in side selection for the full time limit.
+        // Checked again after a few seconds, so a player who is just reconnecting keeps the choice.
+        private void StayWhenKnifeWinnerHasNoHumans()
+        {
+            if (KnifeWinnerHasHumans())
+                return;
+            AddTimer(5.0f, () =>
+            {
+                if (!isSideSelectionPhase || KnifeWinnerHasHumans())
+                    return;
+                SideSelectionTimer?.Kill();
+                SideSelectionTimer = null;
+                PrintLocalizedToAll("matchzy.knife.decidedtostay", knifeWinnerName);
+                StartLive();
+            }, TimerFlags.STOP_ON_MAPCHANGE);
         }
 
         public void RoundStartMessage()
@@ -1599,12 +1635,10 @@ namespace MatchZy
             readyAvailable = false;
             isDryRun = false;
 
-            // Reset advanced stats for new match
             ResetAdvancedStats();
             liveFlagsSetTime = Server.CurrentTime;
             ResetSideScores();
 
-            // Start auto-pause monitoring for competitive matches
             StartAutoPauseCheck();
             Log("[AutoPause] Started auto-pause monitoring for match mode");
         }
@@ -1622,12 +1656,10 @@ namespace MatchZy
             isKnifeRound = false;
             isKnifeRequired = false;
 
-            // Reset advanced stats for new match
             ResetAdvancedStats();
             liveFlagsSetTime = Server.CurrentTime;
             ResetSideScores();
 
-            // Start auto-pause monitoring for scrims
             StartAutoPauseCheck();
             Log("[AutoPause] Started auto-pause monitoring for scrim mode");
         }
@@ -1646,12 +1678,10 @@ namespace MatchZy
             isKnifeRound = false;
             isKnifeRequired = false;
 
-            // Reset advanced stats for new match
             ResetAdvancedStats();
             liveFlagsSetTime = Server.CurrentTime;
             ResetSideScores();
 
-            // Start auto-pause monitoring for hill mode
             StartAutoPauseCheck();
             Log("[AutoPause] Started auto-pause monitoring for hill mode");
         }
@@ -1663,6 +1693,7 @@ namespace MatchZy
             ExecLiveCFG();
             SideSelectionTimer?.Kill();
             SideSelectionTimer = null;
+            CancelKnifeSideVote();
 
             // mp_restartgame (in live cfg) resets the engine's internal team display
             // swap state, so reset our tracking flag to match the engine.
@@ -2083,7 +2114,6 @@ namespace MatchZy
                 // after the match was reset.
                 demoStartPending = false;
                 cstvRestartPending = false;
-                // Reset match data
                 matchStarted = false;
                 matchStartInProgress = false;
                 readyAvailable = true;
@@ -2240,22 +2270,17 @@ namespace MatchZy
             {
                 var playerEntities = Utilities.FindAllEntitiesByDesignerName<CCSPlayerController>("cs_player_controller");
 
-                // Use HashSet for efficient lookups during cleanup
                 var validUserIds = new HashSet<int>();
                 int newConnectedPlayers = 0;
 
-                // Update existing players and add new ones
                 foreach (var player in playerEntities)
                 {
-                    // Combined null/validity check
                     if (player?.IsValid != true || player.IsBot || player.IsHLTV)
                         continue;
 
-                    // Early continue if not connected
                     if (player.Connected != PlayerConnectedState.Connected)
                         continue;
 
-                    // Early continue if no UserId
                     if (!player.UserId.HasValue)
                         continue;
 
@@ -2274,16 +2299,13 @@ namespace MatchZy
                             continue;
                     }
 
-                    // Track valid user IDs for cleanup phase
                     validUserIds.Add(userId);
 
-                    // Update or add player - dictionary update is idempotent
                     playerData[userId] = player;
 
                     if (isMatchSetup)
                         AssignRosteredCoach(player);
 
-                    // Only add to ready status if not already present
                     if (!playerReadyStatus.ContainsKey(userId))
                     {
                         playerReadyStatus[userId] = false;
@@ -2292,7 +2314,6 @@ namespace MatchZy
                     newConnectedPlayers++;
                 }
 
-                // Efficient cleanup using HashSet - O(n) instead of O(n²)
                 var keysToRemove = playerReadyStatus.Keys.Where(key => !validUserIds.Contains(key)).ToList();
 
                 foreach (var key in keysToRemove)
@@ -2301,7 +2322,6 @@ namespace MatchZy
                     playerData.Remove(key); // Also remove from playerData to keep in sync
                 }
 
-                // Update connected players count
                 connectedPlayers = newConnectedPlayers;
             }
             catch (Exception e)
@@ -2333,7 +2353,6 @@ namespace MatchZy
             }
             else
             {
-                // Choosing a winner randomly
                 Random random = new();
                 knifeWinner = random.Next(2, 4);
             }
@@ -2402,7 +2421,6 @@ namespace MatchZy
 
             if (matchStarted)
             {
-                // ReplyToUserCommand(player, $"Map cannot be changed once the match is started!");
                 ReplyToUserCommand(player, Localizer.ForPlayer(player, "matchzy.utility.matchstarted"));
                 return;
             }
@@ -2493,7 +2511,6 @@ namespace MatchZy
 
             PrintLocalizedToAll("matchzy.utility.changingmap", targetMap);
 
-            // Capture for lambda
             string finalMap = targetMap;
             bool finalIsWorkshop = isWorkshopId;
             bool finalIsWorkshopName = isWorkshopName;
@@ -2663,24 +2680,20 @@ namespace MatchZy
                 Server.ExecuteCommand("mp_teamname_1 \"\"; mp_teamname_2 \"\"");
             }
 
-            // Get custom team names from config
             string customCTName = teamNameCt.Value?.Trim() ?? "";
             string customTName = teamNameT.Value?.Trim() ?? "";
 
-            // Handle CT team naming
             if (!vanillaTeamNames && matchzyTeam1.teamName == "COUNTER-TERRORISTS")
             {
                 teamSides[matchzyTeam1] = "CT";
                 reverseTeamSides["CT"] = matchzyTeam1;
 
-                // Check if custom CT name is provided and not empty
                 if (!string.IsNullOrEmpty(customCTName))
                 {
                     matchzyTeam1.teamName = customCTName;
                 }
                 else
                 {
-                    // Use default behavior - pick from player name
                     foreach (var key in playerData.Keys)
                     {
                         if (playerData[key].TeamNum == 3)
@@ -2691,27 +2704,23 @@ namespace MatchZy
                     }
                 }
 
-                // Update coach clan tags
                 foreach (var coach in matchzyTeam1.coach)
                 {
-                    ApplyClanTag(coach, $"[{matchzyTeam1.teamName} COACH]");
+                    ApplyClanTag(coach, $"{matchzyTeam1.teamName} COACH");
                 }
             }
 
-            // Handle T team naming
             if (!vanillaTeamNames && matchzyTeam2.teamName == "TERRORISTS")
             {
                 teamSides[matchzyTeam2] = "TERRORIST";
                 reverseTeamSides["TERRORIST"] = matchzyTeam2;
 
-                // Check if custom T name is provided and not empty
                 if (!string.IsNullOrEmpty(customTName))
                 {
                     matchzyTeam2.teamName = customTName;
                 }
                 else
                 {
-                    // Use default behavior - pick from player name
                     foreach (var key in playerData.Keys)
                     {
                         if (playerData[key].TeamNum == 2)
@@ -2722,10 +2731,9 @@ namespace MatchZy
                     }
                 }
 
-                // Update coach clan tags
                 foreach (var coach in matchzyTeam2.coach)
                 {
-                    ApplyClanTag(coach, $"[{matchzyTeam2.teamName} COACH]");
+                    ApplyClanTag(coach, $"{matchzyTeam2.teamName} COACH");
                 }
             }
 
@@ -3048,7 +3056,9 @@ namespace MatchZy
                 return string.Empty;
             if (readyAvailable && !matchStarted && !isPractice && !isDryRun)
             {
-                return playerReadyStatus.TryGetValue(userId, out bool isReady) && isReady ? "[READY]" : "[UNREADY]";
+                // No brackets of our own: the scoreboard puts a clan tag in [ ] itself, and a tag
+                // sent as "[READY]" was drawn as "[[READY]]".
+                return playerReadyStatus.TryGetValue(userId, out bool isReady) && isReady ? "READY" : "UNREADY";
             }
 
             return string.Empty;
@@ -3063,7 +3073,6 @@ namespace MatchZy
             currentMapFinished = true;
 
             // Get restart delay from server config (no GOTV broadcast delay needed)
-            // With tv_record_immediate 1, demo writes in real-time, no flush delay needed
             int restartDelay = _cvMatchRestartDelay?.GetPrimitiveValue<int>() ?? 25;
 
             int currentMapNumber = matchConfig.CurrentMapNumber;
@@ -3078,7 +3087,6 @@ namespace MatchZy
 
             string statsPath = Server.GameDirectory + "/csgo/MatchZy_Stats/" + liveMatchId.ToString();
 
-            // Get player stats for the map_result event
             (Dictionary<ulong, Dictionary<string, object>> playerStatsDictionary, List<StatsPlayer> playerStatsListTeam1, List<StatsPlayer> playerStatsListTeam2) = GetPlayerStatsDict();
 
             LogKillCountDifferences();
@@ -3173,6 +3181,7 @@ namespace MatchZy
 
             matchConfig.CurrentMapNumber += 1;
             string nextMap = matchConfig.Maplist[matchConfig.CurrentMapNumber];
+            SaveSeriesResumeMarker(nextMap);
 
             stopData["ct"] = false;
             stopData["t"] = false;
@@ -3225,7 +3234,6 @@ namespace MatchZy
                         foreach (var key in playerReadyStatus.Keys.ToList())
                             playerReadyStatus[key] = false;
                     }
-                    //StartWarmup();
                     SetMapSides();
                 }
             );
@@ -3245,7 +3253,9 @@ namespace MatchZy
         /// </summary>
         private static float MatchEndMapChangeDelay(int restartDelay) => Math.Max(3, restartDelay - 4);
 
-        private void ChangeMap(string mapName, float delay)
+        // stillWanted: asked when the delay is over. A delayed change whose match was reset or
+        // replaced in the meantime must not pull the server to that match's map.
+        private void ChangeMap(string mapName, float delay, Func<bool>? stillWanted = null)
         {
             if (!IsSafeMapName(mapName))
             {
@@ -3257,6 +3267,11 @@ namespace MatchZy
                 delay,
                 () =>
                 {
+                    if (stillWanted != null && !stillWanted())
+                    {
+                        Log($"[ChangeMap] Not changing to {mapName}: the match it was for is gone.");
+                        return;
+                    }
                     // Ensure demo is stopped before map change to prevent GOTV flush crash
                     StopDemoAndAnnounce();
 
@@ -3397,7 +3412,6 @@ namespace MatchZy
             if (IsHalfSwapPendingInEngine())
                 (team1Side, team2Side) = (team2Side, team1Side);
 
-            // Map sides to cached entities
             if (_cachedCtTeam != null && _cachedCtTeam.IsValid && _cachedTTeam != null && _cachedTTeam.IsValid)
             {
                 team1Entity = team1Side == "CT" ? _cachedCtTeam : _cachedTTeam;
@@ -3405,7 +3419,6 @@ namespace MatchZy
             }
             else
             {
-                // Cache miss - refresh and retry
                 RefreshTeamEntities();
                 if (_cachedCtTeam != null && _cachedTTeam != null)
                 {
@@ -3493,7 +3506,6 @@ namespace MatchZy
             // side swap, which inverted team1/team2 scores and stats for the whole second half.
             isRoundRestoring = false;
             InitPlayerDamageInfo();
-            // Set team names immediately
             SetTeamNames();
             // Also set with a delay to handle engine halftime processing that may override our names
             AddTimer(
@@ -3504,7 +3516,6 @@ namespace MatchZy
                 }
             );
 
-            // Initialize advanced stats tracking for this round
             OnAdvancedStatsRoundStart();
             ResetLiveRoundKillCounters();
             ClearLiveRoundPlayStart();
@@ -3540,7 +3551,6 @@ namespace MatchZy
 
                     ShowDamageInfo();
 
-                    // Update advanced stats for this round
                     CsTeam winnerTeam = (CsTeam)@event.Winner;
                     OnAdvancedStatsRoundEnd(winnerTeam);
                     // The round end a backup load causes is not a played round.
@@ -3573,6 +3583,7 @@ namespace MatchZy
                         Reason = @event.Reason,
                         RoundTime = LiveRoundTimeMs(),
                         Winner = winner,
+                        BombSite = RoundEndBombSite(),
                         StatsTeam1 = BuildStatsTeam(matchzyTeam1, t1score, playerStatsListTeam1),
                         StatsTeam2 = BuildStatsTeam(matchzyTeam2, t2score, playerStatsListTeam2),
                     };
@@ -3710,7 +3721,6 @@ namespace MatchZy
 
         private void PauseMatch(CCSPlayerController? player, CommandInfo? command)
         {
-            // Check if already paused during match or knife round
             if ((isMatchLive || isKnifeRound) && isPaused)
             {
                 ReplyToUserCommand(player, Localizer.ForPlayer(player, "matchzy.utility.paused"));
@@ -3739,7 +3749,6 @@ namespace MatchZy
             // used to also require matchzy_enable_tech_pause, so disabling tech pauses disabled
             // .pause as well.)
 
-            // Allow pausing during match or knife round
             if ((isMatchLive || isKnifeRound) && !isPaused)
             {
                 string pauseTeamName = "Admin";
@@ -3790,35 +3799,30 @@ namespace MatchZy
 
             if (isMatchLive && isPaused)
             {
-                // ReplyToUserCommand(player, "Match is already paused!");
                 ReplyToUserCommand(player, Localizer.ForPlayer(player, "matchzy.utility.paused"));
                 return;
             }
 
             if (IsHalfTimePhase())
             {
-                // ReplyToUserCommand(player, "You cannot use this command during halftime.");
                 ReplyToUserCommand(player, Localizer.ForPlayer(player, "matchzy.utility.duringhalftime"));
                 return;
             }
 
             if (IsPostGamePhase())
             {
-                // ReplyToUserCommand(player, "You cannot use this command after the game has ended.");
                 ReplyToUserCommand(player, Localizer.ForPlayer(player, "matchzy.utility.matchended"));
                 return;
             }
 
             if (IsTacticalTimeoutActive())
             {
-                // ReplyToUserCommand(player, "You cannot use this command when tactical timeout is active.");
                 ReplyToUserCommand(player, Localizer.ForPlayer(player, "matchzy.utility.tacticaltimeout"));
                 return;
             }
 
             unpauseData["pauseTeam"] = "Admin";
             PrintLocalizedToAll("matchzy.pause.adminpausedthematch");
-            // Server.PrintToChatAll($"{chatPrefix} {ChatColors.Green}Admin{ChatColors.Default} has paused the match.");
             if (player == null)
             {
                 Server.PrintToConsole($"[MatchZy] {Localizer["matchzy.pause.adminpausedthematch"]}");
@@ -3847,7 +3851,6 @@ namespace MatchZy
             CancelTechPauseTimer();
             isPaused = false;
 
-            // Reset all pause-related data
             unpauseData["ct"] = false;
             unpauseData["t"] = false;
             unpauseData["pauseType"] = "";
@@ -3859,7 +3862,6 @@ namespace MatchZy
                 pausedStateTimer = null;
             }
 
-            // Send webhook event for live scorebot
             if (isMatchLive || isKnifeRound)
             {
                 var unpauseEvent = new MatchUnpausedLiveEvent
@@ -3886,7 +3888,6 @@ namespace MatchZy
                 pausedStateTimer = null;
             }
 
-            // Send webhook event for live scorebot
             if (isMatchLive || isKnifeRound)
             {
                 var unpauseEvent = new MatchUnpausedLiveEvent
@@ -3956,7 +3957,6 @@ namespace MatchZy
             Server.ExecuteCommand("mp_pause_match;");
             isPaused = true;
 
-            // Send webhook event for live scorebot
             string teamName = (string)(unpauseData["pauseTeam"] ?? "");
             int? maxDur = pauseType == "tech" && !Get5TechPauseMode ? techPauseDuration.Value : (int?)null;
 
@@ -3981,7 +3981,6 @@ namespace MatchZy
             Server.ExecuteCommand("mp_pause_match;");
             isPaused = true;
 
-            // Send webhook event for live scorebot
             string teamName = (string)(unpauseData["pauseTeam"] ?? "");
 
             var pauseEvent = new MatchPausedLiveEvent
@@ -4123,6 +4122,29 @@ namespace MatchZy
             ApplyFriendlyFireOverride();
         }
 
+        // Rush (rush_001) holds several arenas in one map and the engine picks one at every round
+        // start, for the spawns and for the objective. "mp_restartgame 1;mp_warmup_end;" starts two
+        // rounds within a second (the warmup end, then the restart), and round 1 was reported with
+        // the players in one arena and the objective in another. Rush therefore goes live with a
+        // single restart: the warmup end when the engine is in warmup, mp_restartgame otherwise.
+        private string RushLiveRestartCommands()
+        {
+            bool inWarmup = true;
+            try
+            {
+                var proxy = Utilities.FindAllEntitiesByDesignerName<CCSGameRulesProxy>("cs_gamerules").FirstOrDefault();
+                if (proxy?.GameRules != null)
+                    inWarmup = proxy.GameRules.WarmupPeriod;
+            }
+            catch (Exception e)
+            {
+                Log($"[RushLive] could not read the warmup state: {e.Message}");
+            }
+            string commands = inWarmup ? "mp_warmup_end;" : "mp_restartgame 1;";
+            Log($"[RushLive] going live with a single restart ({commands.TrimEnd(';')}), warmup={inWarmup}");
+            return commands;
+        }
+
         private void ExecLiveCFG()
         {
             int gameMode = GetGameMode();
@@ -4138,7 +4160,7 @@ namespace MatchZy
             {
                 // ExecModeCfg applies the match config cvars after the mode cfg and before the
                 // restart, so round 1 already uses them (start money, freeze time, ...).
-                ExecModeCfgAndRestart(cfgPath, "mp_restartgame 1;mp_warmup_end;");
+                ExecModeCfgAndRestart(cfgPath, cfgPath == liveRushCfgPath ? RushLiveRestartCommands() : "mp_restartgame 1;mp_warmup_end;");
             }
             else
             {
@@ -4167,7 +4189,6 @@ namespace MatchZy
 
         private void SendPlayerNotAdminMessage(CCSPlayerController? player)
         {
-            // ReplyToUserCommand(player, "You do not have permission to use this command!");
             ReplyToUserCommand(player, Localizer.ForPlayer(player, "matchzy.utility.dontpermission"));
             ReplyToUserCommand(player, Localizer.ForPlayer(player, "matchzy.util.notadmin"));
         }
@@ -4251,6 +4272,9 @@ namespace MatchZy
                     PrintHelpLine(player!, "matchzy.help.adminline", L("matchzy.help.label.admin"), ".exitprac .match .scrim .dryrun .fas .grt .rs");
                 }
                 player.PrintToChat($" {L(isAdmin ? "matchzy.help.fulllist.admin" : "matchzy.help.fulllist")}");
+                // .ma and .status need @css/config; the admin commands above only @css/map.
+                if (IsPlayerAdmin(player, "css_matchadmin", "@css/config"))
+                    player.PrintToChat($" {L("matchzy.help.adminmenu")}");
 
                 // Console output (unchanged - detailed practice docs)
                 // The detailed practice list, printed as one table (PrintPracticeHelpTable).
@@ -4261,7 +4285,7 @@ namespace MatchZy
                 practiceHelpBlocks.Add("【Teams & Modes】\n" + ".ct, .t, .spec  Switch the player to the requested team\n" + ".fas /.watchme /.observeme  Force all players into spectator mode except the one issuing the command\n" + ".dryrun [0-60]  Play normal rounds with $16,000 and a 6-second freeze time, or the seconds given (alias: .dry). .rr [0-60] restarts the round\n" + ".god  Enable God Mode\n" + ".liferegon  Toggle your own health regeneration\n" + ".allliferegon <true|false>  Health regeneration for every player\n" + ".slp / .tlp / .dlp  Save / teleport to / delete your saved location (after a death you respawn there)\n");
                 practiceHelpBlocks.Add("【Grenade Management】\n" + ".savenade <n> <optional description>  Save a grenade crosshair (alias: .sn)\n" + ".loadnade <n>  Load a grenade crosshair (alias: .ln)\n" + ".deletenade <n>  Delete a saved grenade crosshair from file (alias: .dn)\n" + ".importnade <code>  Save a crosshair using a code printed in chat or from savednades.cfg\n" + ".listnades <optional filter>  List all saved crosshairs, filter optional (alias: .lin)\n");
                 practiceHelpBlocks.Add("【Grenade Throwing】\n" + ".rethrow  Re-throw your last thrown grenade (alias: .rt)\n" + ".last  Teleport to where you threw your last grenade\n" + ".back <number>  Teleport to a specific grenade history position\n" + ".delay <delay_in_seconds>  Set delay on last grenade (used with .rethrow or .throwindex)\n" + ".throwindex <index> <optional index> <optional index>  Throw grenade(s) from specific history index(es)\n" + ".lastindex  Print the index of your last thrown grenade\n" + ".rethrowsmoke  Throw your last smoke grenade\n" + ".rethrownade  Throw your last HE grenade\n" + ".rethrowflash  Throw your last flashbang\n" + ".rethrowmolotov  Throw your last molotov/incendiary\n" + ".rethrowdecoy  Throw your last decoy\n");
-                practiceHelpBlocks.Add("【Utilities】\n" + ".clear  Clear all active smokes, molotovs, and incendiaries\n" + ".fastforward  Fast forward server time by 10 seconds (alias: .ff)\n" + ".noflash  Toggle flash immunity (players without noflash still get blinded, alias: .noblind)\n" + ".timer  Start a timer immediately; use .timer again to stop and show duration\n" + ".break  Break all breakable entities (windows, wooden doors, vents, etc.)\n" + ".nobreak  Restore all breakable entities ");
+                practiceHelpBlocks.Add("【Utilities】\n" + ".clear  Clear all active smokes, molotovs, and incendiaries\n" + ".fastforward  Fast forward server time by 10 seconds (alias: .ff)\n" + ".noflash  Toggle flash immunity (players without noflash still get blinded, alias: .noblind)\n" + ".damageinfo [detailed|simple|off]  What the damage line for a hit on a bot shows\n" + ".spray  Summary after each spray on a bot: hits, damage, hitgroups, time to kill (alias: .recoil)\n" + ".timer  Start a timer immediately; use .timer again to stop and show duration\n" + ".break  Break all breakable entities (windows, wooden doors, vents, etc.)\n" + ".nobreak  Restore all breakable entities ");
                 practiceHelpBlocks.Add("【Display & Toggles】\n" + ".solid  Toggle mp_solid_teammates (teammate collision) - Current: " + ConVar.Find("mp_solid_teammates")!.GetPrimitiveValue<int>() + "\n" + ".impacts  Toggle sv_showimpacts (show bullet impacts) - Current: " + ConVar.Find("sv_showimpacts")!.GetPrimitiveValue<int>() + "\n" + ".traj  Toggle sv_grenade_trajectory_prac_pipreview (grenade trajectory preview) - Current: " + ConVar.Find("sv_grenade_trajectory_prac_pipreview")!.GetPrimitiveValue<bool>() + "\n");
                 practiceHelpBlocks.Add("【Movement】\n" + ".jump  Make the bot at your aim jump once\n" + ".bhop  Toggle auto bunnyhop (hold jump) for everyone\n" + ".r  Respawn yourself\n" + ".rr  Restart the game for everyone (admin, alias: .rs)");
                 PrintPracticeHelpTable(player, practiceHelpBlocks);
@@ -4276,7 +4300,17 @@ namespace MatchZy
             Server.NextFrame(() =>
             {
                 if (IsPlayerValid(player))
+                {
                     player!.PrintToChat($" {Localizer.ForPlayer(player, isAdmin ? "matchzy.help.fulllist.admin" : "matchzy.help.fulllist")}");
+                    // .ma and .status need @css/config; the admin commands above only @css/map.
+                    if (IsPlayerAdmin(player, "css_matchadmin", "@css/config"))
+                    {
+                        // Where an admin goes next, whatever the phase; before a match also the guide.
+                        player.PrintToChat($" {Localizer.ForPlayer(player, "matchzy.help.adminmenu")}");
+                        if (!matchStarted)
+                            player.PrintToChat($" {Localizer.ForPlayer(player, "matchzy.help.guide")}");
+                    }
+                }
             });
             if (isDryRun)
             {
@@ -4307,7 +4341,7 @@ namespace MatchZy
                 player.PrintToChat(H("matchzy.help.mode", ".prac", H("matchzy.help.mode.prac")));
                 player.PrintToChat(H("matchzy.help.mode", ".dry", H("matchzy.help.mode.dry")));
                 if (isAdmin)
-                    PrintHelpLine(player!, "matchzy.help.adminline", H("matchzy.help.label.admin"), ".start .knife .endmatch");
+                    PrintHelpLine(player!, "matchzy.help.adminline", H("matchzy.help.label.admin"), ".start .kr .endmatch");
                 return;
             }
 
@@ -4337,7 +4371,7 @@ namespace MatchZy
                     // neither looks missing. In scrim, .match switches back.
                     string adminCmds = isScrim
                         ? ".start .match .endmatch"
-                        : ".start .knife .scrim / .playout .endmatch";
+                        : ".start .kr .scrim .prac .playout .endmatch";
                     PrintHelpLine(player!, "matchzy.help.adminline", H("matchzy.help.label.admin"), adminCmds);
                 }
                 return;
@@ -5284,7 +5318,6 @@ namespace MatchZy
 
         static string RemoveSpecialCharacters(string input)
         {
-            // First explicitly remove asterisks
             input = input.Replace("*", "");
             input = input.Replace("__", "");
 

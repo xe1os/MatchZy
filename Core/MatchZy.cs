@@ -16,7 +16,7 @@ namespace MatchZy
     public partial class MatchZy : BasePlugin
     {
         public override string ModuleName => "MatchZy";
-        public override string ModuleVersion => "1.0.32";
+        public override string ModuleVersion => "1.0.35";
 
         // Shown next to the version in the load line and the version command, so a log or a
         // support question tells this fork (1.0.x) apart from the original MatchZy (0.x).
@@ -202,16 +202,16 @@ namespace MatchZy
         {
             ".savenade", ".sn", ".delnade", ".dn", ".deletenade", ".delnades", ".delsmoke", ".deletesmoke",
             ".dellineup", ".deletelineup", ".importnade", ".listnades", ".lin", ".loadnade", ".ln",
-            ".libadd", ".libremove", ".liblist", ".sharenades", ".savebotpos", ".sbp", ".loadbotpos", ".lbp",
+            ".libadd", ".libremove", ".liblist", ".sharenades", ".copynade", ".savebotpos", ".sbp", ".loadbotpos", ".lbp",
             ".delbotpos", ".dbp", ".savepos", ".loadpos", ".delpos", ".spawn", ".sp", ".ctspawn", ".cts",
-            ".tspawn", ".ts", ".back", ".delay", ".throwindex", ".throwidx",
+            ".tspawn", ".ts", ".back", ".delay", ".repeat", ".countdown", ".throwindex", ".throwidx",
         };
 
         // Chat-dispatch words that are neither a commandActions key nor a css_ console command.
         // A word handled in EventPlayerChat but missing here would get a "did you mean" reply for
         // a neighbouring command, so new dot-only argument commands go in this list
         // (ChatCommandCoverageTests reads this file and fails the build's tests when one is missing).
-        private static readonly string[] DotOnlyArgCommands = { ".cts", ".ts", ".libadd", ".libremove", ".liblist", ".sharenades", ".delnades", ".report", ".map" };
+        private static readonly string[] DotOnlyArgCommands = { ".cts", ".ts", ".libadd", ".libremove", ".liblist", ".sharenades", ".copynade", ".delnades", ".report", ".map" };
 
         private HashSet<string>? _knownDotCommands;
 
@@ -318,7 +318,7 @@ namespace MatchZy
             SideSelectionTimer = null;
 
             SideSelectionTimer = AddTimer(
-                60.0f,
+                Math.Max(5, sideSelectionTimeout.Value),
                 () =>
                 {
                     Server.NextFrame(() =>
@@ -430,9 +430,7 @@ namespace MatchZy
             try
             {
                 // This sets default config ConVars (Backup)
-                //Server.ExecuteCommand("execifexists matchzy/config.cfg");
 
-                //Loads CFGs from ConfigFiles.cs (Source Code)
                 var configManager = new ConfigManager();
                 configManager.InitializeConfigs(ConfigManager.CollectRegisteredNames(this));
                 mapRotationList = configManager.LoadMapRotation();
@@ -449,6 +447,8 @@ namespace MatchZy
                 var cfgFolderName = Path.GetFileName(matchzyCfgDir.TrimEnd('/'));
                 // One startup line instead of one per step; warnings and errors still log on their own.
                 Log($"MatchZy {ModuleVersion} ({ForkLabel}) loaded | config: csgo/cfg/{cfgFolderName} | maps: {mapRotationList.Count} | admins: {loadedAdmins.Count}");
+                // After config.cfg has been executed: one log line if the server setup has problems.
+                AddTimer(15.0f, LogDoctorSummaryOnce);
                 var configPath = Path.Combine(matchzyCfgDir, ConfigFiles.Paths.Config);
                 if (File.Exists(configPath))
                 {
@@ -674,6 +674,9 @@ namespace MatchZy
                 { ".ctcrouchbot", OnCtCrouchBotCommand },
                 { ".cbot", OnCrouchBotCommand },
                 { ".boost", OnBoostBotCommand },
+                { ".movebot", OnMoveBotCommand },
+                { ".swapbot", OnSwapBotCommand },
+                { ".botaim", OnBotAimCommand },
                 { ".crouchboost", OnCrouchBoostBotCommand },
                 { ".cboost", OnCrouchBoostBotCommand },
                 { ".nobot", OnNoBotCommand },
@@ -696,7 +699,6 @@ namespace MatchZy
                 { ".god", OnGodCommand },
                 { ".ff", OnFFCommand },
                 { ".fastforward", OnFFCommand },
-                //{ ".clear", OnClearCommand },
                 { ".clear", OnClearAllCommand },
                 { ".match", OnMatchCommand },
                 { ".uncoach", OnUnCoachCommand },
@@ -727,6 +729,8 @@ namespace MatchZy
                 { ".watchme", OnFASCommand },
                 { ".observeme", OnFASCommand },
                 { ".last", OnLastCommand },
+                { ".forward", OnForwardCommand },
+                { ".stoprepeat", OnStopRepeatCommand },
                 { ".throw", OnRethrowCommand },
                 { ".rethrow", OnRethrowCommand },
                 { ".rt", OnRethrowCommand },
@@ -791,9 +795,12 @@ namespace MatchZy
                 { ".mhelp", OnAdminHelpCommand },
                 { ".matchadmin", OnMatchAdminCommand },
                 { ".ma", OnMatchAdminCommand },
+                { ".status", OnMatchStatusCommand },
+                { ".matchstatus", OnMatchStatusCommand },
+                { ".mstatus", OnMatchStatusCommand },
+                { ".doctor", OnDoctorCommand },
+                { ".demostatus", OnDemoStatusCommand },
                 { ".matchsetup", OnMatchSetupCommand },
-                //{ ".color", OnColorCommand }
-                //{ ".gg", OnGGCommand }
             };
 
             RegisterEventHandler<EventPlayerConnectFull>(EventPlayerConnectFullHandler);
@@ -823,7 +830,6 @@ namespace MatchZy
             AddTimer(0.5f, CheckStuckBomb, TimerFlags.REPEAT);
             RegisterEventHandler<EventPlayerDeath>(EventPlayerDeathPreHandler, hookMode: HookMode.Pre);
             RegisterEventHandler<EventPlayerPing>(EventPlayerPingHandler);
-            //RegisterEventHandler<EventCsIntermission>(OnEventCsIntermissionPost);
             RegisterListener<Listeners.OnMapEnd>(OnMapEndHandler);
             // Before the lifecycle hooks: a redirected workshop changelevel is announced once,
             // by the workshop command it turns into.
@@ -834,7 +840,6 @@ namespace MatchZy
             {
                 // May not be required, but just to be on safe side so that player data is properly updated in dictionaries
                 // Update: Commenting the below function as it was being called multiple times on map change.
-                // UpdatePlayersMap();
             });
 
             RegisterListener<Listeners.OnEntitySpawned>(OnEntitySpawnedHandler);
@@ -1192,6 +1197,9 @@ namespace MatchZy
             // Valve's raw round restore goes through MatchZy's restore (matchzy_raw_backup_restore).
             AddCommandListener("mp_backup_restore_load_file", OnRawBackupRestoreCommand, HookMode.Pre);
 
+            RegisterKnifeSideVote();
+            RegisterReadyStallHint();
+
             RegisterEventHandler<EventRoundEnd>(
                 (@event, info) =>
                 {
@@ -1405,7 +1413,6 @@ namespace MatchZy
                 }
             );
 
-            // Advanced stats tracking for player deaths
             RegisterEventHandler<EventPlayerDeath>(
                 (@event, info) =>
                 {
@@ -1569,7 +1576,6 @@ namespace MatchZy
                     if (player == null || !player.IsValid)
                         return HookResult.Continue;
 
-                    // Count alive players
                     var (ctAlive, tAlive) = CountAlivePlayers();
 
                     if (UseGet5Events)
@@ -1618,7 +1624,6 @@ namespace MatchZy
                     if (player == null || !player.IsValid)
                         return HookResult.Continue;
 
-                    // Count alive players
                     var (ctAlive, tAlive) = CountAlivePlayers();
 
                     if (UseGet5Events)
@@ -1810,9 +1815,8 @@ namespace MatchZy
 
                     if (isPractice && victim!.IsBot && !attacker!.IsBot)
                     {
-                        int damage = @event.DmgHealth;
-                        int postDamageHealth = @event.Health;
-                        PrintToPlayerChat(attacker!, Localizer.ForPlayer(attacker!, "matchzy.pracc.damage", damage, victim.PlayerName, postDamageHealth));
+                        PrintPracticeBotDamage(attacker!, victim, @event);
+                        OnPracticeSprayBotHurt(attacker!, @event);
                         return HookResult.Continue;
                     }
 
@@ -1909,17 +1913,27 @@ namespace MatchZy
                 {
                     int index = @event.Userid + 1;
 
-                    // Validate the userid before proceeding
                     if (@event.Userid < 0)
                     {
                         // This is likely a console command or invalid event, skip processing
                         return HookResult.Continue;
                     }
 
+                    // Everything below is dot-command dispatch. An ordinary chat line was trimmed,
+                    // lower-cased, split and compared against some sixty command words first.
+                    string? chatText = @event.Text;
+                    if (chatText == null)
+                        return HookResult.Continue;
+                    int firstChar = 0;
+                    while (firstChar < chatText.Length && char.IsWhiteSpace(chatText[firstChar]))
+                        firstChar++;
+                    if (firstChar >= chatText.Length || chatText[firstChar] != '.')
+                        return HookResult.Continue;
+
                     var playerUserId = NativeAPI.GetUseridFromIndex(index);
 
-                    var originalMessage = @event.Text.Trim();
-                    var message = @event.Text.Trim().ToLower();
+                    var originalMessage = chatText.Trim();
+                    var message = originalMessage.ToLower();
 
                     var parts = originalMessage.Split(' ');
                     var messageCommand = parts.Length > 0 ? parts[0] : string.Empty;
@@ -2044,6 +2058,11 @@ namespace MatchZy
                         return HookResult.Continue;
                     }
 
+                    if (cmdWord == ".sidedecision")
+                    {
+                        HandleSideDecisionCommand(player, messageCommandArg);
+                    }
+
                     if (cmdWord == ".addreadytime")
                     {
                         HandleAddReadyTimeCommand(player, messageCommandArg);
@@ -2118,6 +2137,11 @@ namespace MatchZy
                     if (cmdWord == ".libadd")
                     {
                         HandleLibAddCommand(player, messageCommandArg);
+                    }
+
+                    if (cmdWord == ".copynade")
+                    {
+                        HandleCopyNadeCommand(player, messageCommandArg);
                     }
 
                     if (cmdWord == ".sharenades")
@@ -2252,6 +2276,16 @@ namespace MatchZy
                     if (cmdWord == ".back")
                     {
                         HandleBackCommand(player, messageCommandArg);
+                    }
+
+                    if (cmdWord == ".countdown")
+                    {
+                        HandleCountdownCommand(player, messageCommandArg);
+                    }
+
+                    if (cmdWord == ".repeat")
+                    {
+                        HandleRepeatCommand(player, messageCommandArg);
                     }
 
                     if (cmdWord == ".delay")
